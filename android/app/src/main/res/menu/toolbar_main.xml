@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  顶部工具栏：通话入口 + 「新建对话」。
+  顺序即左右顺序（ActionMenuView 按子 View 顺序从左往右摆）：
+  通话键在 ⊕ 左边、与它同一行。
+  - 通话键走 actionLayout（48dp 触控 / 32dp 图形，三态在 view_toolbar_call 里）；
+  - 新建对话保持原来的 32dp 图标。
+-->
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item
+        android:id="@+id/action_call"
+        android:title="@string/cd_call"
+        app:actionLayout="@layout/view_toolbar_call"
+        app:showAsAction="always" />
+
+    <item
+        android:id="@+id/action_new_chat"
+        android:icon="@drawable/ic_chat_add_32"
+        android:title="@string/action_new_chat"
+        app:showAsAction="always" />
+</menu>

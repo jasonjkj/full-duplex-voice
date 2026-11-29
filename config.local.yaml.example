@@ -1,0 +1,39 @@
+# 本机手动覆盖层（示例）——复制成 config.local.yaml 才生效
+#
+#   cp config.local.yaml.example config.local.yaml
+#
+# 用途：临时改端口 / 阈值 / provider 参数做调试，**又不想在 config.yaml 里留 git diff**。
+# 只写要改的键（深合并），没写的项继承 config.yaml + 当前档位。
+#
+# 优先级（低 → 高）：
+#   config.yaml 顶层  →  profiles.<档位>  →  config.local.yaml（本文件）
+#
+# 三条硬规矩：
+#   1. 本文件 **不入库**（.gitignore 已忽略）；示例（*_example / .example）入库。
+#   2. 只在「用默认路径」时生效：显式 `--config <别的文件>` 时不叠加，
+#      所以 e2e / 测试的隔离场景不会被本机改动污染。
+#   3. 这里写 `profiles:` 会被忽略并告警——档位只在 config.yaml 里定义。
+#
+# 下面全是注释，取消注释即生效；只列最常见的几项。
+
+# ---- 换端口（比如 8320 被占）----
+# service:
+#   port: 8330
+
+# ---- 临时把判停调钝（对方说话老被打断时用）----
+# barge:
+#   min_voice_ms: 800
+#   false_interruption_ms: 2000
+
+# ---- 临时换大脑/嗓子（不改档位，只覆盖指针）----
+# llm:
+#   provider: ark
+# tts:
+#   provider: edge-direct
+
+# ---- 运行态根（默认 ~/.doubao/voice）----
+# service:
+#   home: ~/.doubao/voice-debug
+
+# 注意：token 不放这里，放 .local/gateway.env（DOUBAO_VOICE_TOKEN），
+# 因为它是密钥、要走 ${ENV} 插值，而不是明文写进 yaml。

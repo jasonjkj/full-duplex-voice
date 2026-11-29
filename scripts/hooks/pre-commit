@@ -1,0 +1,754 @@
+#!/usr/bin/env bash
+# 本地 pre-commit 门禁：只锁「现在已经是绿的」检查，不许把正常提交锁死。
+#
+# 已锁（按改动面触发，见下）：
+#   - pytest 全量（条数以实测输出为准，勿写死）  ← 暂存里有 *.py / requirements* / config.yaml / 基线文件时
+#   - pytest 实际通过数不得低于 scripts/hooks/pytest-baseline.txt 的 passed_min（且不得高于：基线落后即拒绝同步）
+#   - pytest skipped / xfailed 不得超过基线允许上限（默认 0：skip/xfail 等于删测试）
+#   - pytest 解释器与环境收口：绝对路径 + 一次性 token 探针（只能证明「解释器能算出这个 token」，
+#     挡不住能算 token 的壳脚本）；子进程 env -i + -E（PYTHONPATH/PYTEST_* 一律不生效；-E 不关 user site）
+#   - pytest 收集器配置守卫：暂存 conftest.py / pytest.ini 等默认拒绝，GATE_ALLOW_COLLECTOR=1 放行并留痕
+#   - 快照一致性：检查读工作树、入库是 index，暂存后又改工作树 → 直接拒绝（TOCTOU）
+#   - :app:testDebugUnitTest（**只判退出码**，报告里的 tests= 条数未校验）← 暂存里有 android/ 代码或 gradle 配置时
+#   - :app:lintDebug（**只判退出码**，lint XML 里的 error 数未校验）← 暂存里有 android 的 res / manifest / gradle 时
+#   - 仓库卫生：本机绝对路径 /Users/、超大二进制（总是跑，毫秒级）
+#   - git 属性过滤器：`.gitattributes` / `core.attributesFile` 给待提交路径声明 `filter=` / `ident` 时拒绝
+#     （clean/smudge 会让 index 与工作树分叉，`git diff` 失明，门禁无法自证；2026-11-05 实测）
+#   - 规则脚本自检：暂存 `scripts/hooks/*` / `scripts/install-hooks.sh` 时，用**暂存版**
+#     `repo-hygiene.sh` 跑一次 2.1MB 反例探针（约 1 秒）；全量 test-gate 要 3 分钟，
+#     置 `GATE_SELFTEST_FULL=1` 才挂到门禁上
+#
+# 强制全量：`GATE_FORCE_FULL=1` 时六个面全部真跑（忽略路径过滤），凭证记 `forced=1` 与 `ran(forced)`。
+# 合并提交也过门禁：`scripts/hooks/pre-merge-commit` 委派到本文件（`git merge` 只调它，不调 pre-commit）；
+# 只有 rebase / cherry-pick 后的树外场景才需要手工用它重签一份「真跑过」的凭证。
+# **不置位时行为与改造前逐字一致**（仍按暂存路径过滤）。
+#
+# 门禁凭证：通过后把 `git write-tree` 的 tree-sha 写到 <common-git-dir>/gate-pass/<tree-sha>，
+# 供 pre-push 逐笔核对「这笔提交到底被检查过没有」（旁路 hook 只能靠它露馅）。
+#
+# 刻意**不做**（避免「一装就红」而被绕过）：
+#   - ruff / mypy / flake8 / ktlint（当前基线上会红几百条，属「先修再开门」的活）
+#   - 云端 CI：E2E 有 2 条要真 key、APK 要 Android SDK，云端必红 → 红了就被绕过。
+#     真正该上云的只有这三项纯本地检查，收益不抵维护成本，故只做本地。
+#
+# 逃生门：SKIP_HOOK=1 git commit -m "..."   （**环境缺失一律拒绝提交**，不再静默跳过）
+# 说明文档：docs/pre-commit.md
+set -u
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$ROOT" || exit 0
+
+GIT_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
+case "$GIT_COMMON" in /*) ;; *) GIT_COMMON="$ROOT/$GIT_COMMON" ;; esac
+WRITER_WORKTREE="$ROOT"
+WRITER_LOCK="$GIT_COMMON/agent-writer.lock"
+WRITER_LOG="$GIT_COMMON/writer-lock.log"
+
+warn() { printf '⚠ %s\n' "$*" >&2; }
+fail() { printf '✗ %s\n' "$*" >&2; exit 1; }
+
+# fail-closed：命中触发面但环境缺失 → 拒绝提交。绝不「缺了就跳过、看着像通过」。
+# blocked <检查名> <缺什么> <怎么修>
+blocked() {
+  printf '✗ %s 被阻断（环境缺失）：%s\n' "$1" "$2" >&2
+  printf '  修复：%s\n' "$3" >&2
+  printf '  确认要跳过本次检查：SKIP_HOOK=1 git commit -m "..."，并在提交信息里写明原因。\n' >&2
+  exit 1
+}
+
+# 自身异常（脚本 bug / 环境怪状）一律放行，不能把人锁死。
+# **但「命令/函数不存在」（127）与「脚本自己算错」必须区分**：缺库/缺函数时若也放行，
+# 整段门禁会静默 exit 0（2026-11-05 实测：缺 writer-lock-lib.sh + 有锁 + 2.1MB 大文件 → 提交成功）。
+on_err() {
+  local rc=${1:-0} line="$2"
+  if [ "$rc" -eq 127 ]; then
+    printf '✗ pre-commit 无法执行（命令/函数不存在，line %s）\n' "$line" >&2
+    printf '  这不是环境缺失、也不按「自身异常放行」：门禁脚本不完整，本次提交被拒绝。\n' >&2
+    printf '  修复：git checkout main -- scripts/hooks/ 后重试（或 SKIP_HOOK=1 git commit -m "..." 并写原因）\n' >&2
+    exit 1
+  fi
+  warn "pre-commit 自身异常（line $line，rc=${rc}），按设计放行提交"
+  exit 0
+}
+trap 'on_err "$?" "$LINENO"' ERR
+
+# 写者锁的路径与过期判据走 scripts/hooks/writer-lock-lib.sh（与 scripts/ops/writer-lock.sh 同一真源）。
+# 缺库时 **fail-closed**：旧实现只是赋几个变量、不定义任何函数，后面一调用就
+# `writer_lock_field: command not found` → 撞 ERR trap → 整段门禁 exit 0（假绿，2026-11-05 实测）。
+# 要么装齐库，要么显式 SKIP_HOOK；不允许「少一个文件就把门禁变成空壳」。
+if [ -f "$ROOT/scripts/hooks/writer-lock-lib.sh" ]; then
+  # shellcheck source=scripts/hooks/writer-lock-lib.sh
+  . "$ROOT/scripts/hooks/writer-lock-lib.sh"
+  writer_lock_init \
+    || blocked "写者锁" "writer-lock-lib.sh 存在但 writer_lock_init 失败（无法解析 worktree / 公共目录）" \
+       '在仓库根跑 `git worktree list` 确认仓库结构完好；确需跳过：SKIP_HOOK=1 git commit -m "..."'
+else
+  blocked "写者锁" "缺少 scripts/hooks/writer-lock-lib.sh（旧口径已删除：缺函数会撞 ERR trap 变假绿）" \
+    '从 main 同步：git checkout main -- scripts/hooks/writer-lock-lib.sh；确需跳过：SKIP_HOOK=1 git commit -m "..."'
+fi
+
+[ "${SKIP_HOOK:-}" = "1" ] && {
+  printf '\033[33m⚠ SKIP_HOOK=1：跳过 pre-commit 门禁\033[0m\n' >&2
+  # 留痕（P2）：跳过也要可追溯。pre-push 会把「本次推送前有过跳过」写进 .git/push-audit.log。
+  # **记 tree-sha，不记 HEAD**：pre-commit 跑的时候 HEAD / COMMIT_EDITMSG 还没更新，
+  # 记它们只会记成上一笔（2026-11-05 实测）。tree 是「本次真的要入库的快照」，能精确归到这笔提交。
+  SKIP_LOG="$GIT_COMMON/skip-hook.log"
+  SKIP_TREE="$(git write-tree 2>/dev/null || echo '?')"
+  SKIP_N="$(git -c core.quotePath=false diff --cached --name-only 2>/dev/null | grep -c . || true)"
+  printf '%s | %s | tree=%s | staged=%s | worktree=%s | slug=%s\n' \
+    "$(date +%s)" "$(date '+%Y-%m-%d %H:%M:%S')" \
+    "$SKIP_TREE" "${SKIP_N:-0}" "${WRITER_WORKTREE:-?}" "${DOUBAO_WRITER_SLUG:-未设}" \
+    >>"$SKIP_LOG" 2>/dev/null || true
+  exit 0
+}
+
+# 不用 `mktemp -t`：macOS 认 `-t 前缀`，Linux(GNU) 认 `-t 模板`，同一写法两边不通用。
+TMPLOG="$(mktemp "${TMPDIR:-/tmp}/zhiqiu-precommit.XXXXXX")" || { warn "mktemp 失败，放行"; exit 0; }
+trap 'rm -f "$TMPLOG"' EXIT
+
+# 每步耗时（macOS bash 3.2 没有 EPOCHREALTIME，用整秒足够看量级）
+now() { date +%s; }
+
+# 含 D（删除）：删除测试源码同样要看（否则删测试文件会绕过整个门禁与清理逻辑）
+# 必须 core.quotePath=false：默认输出会给非 ASCII 路径加引号 + 八进制转义
+# （如 "session/tests/\344\270\255..."），触发面匹配与 repo-hygiene 全部落空（2026-11-05 实测绕过）。
+STAGED="$(git -c core.quotePath=false diff --cached --name-only)" || exit 0
+# 条数必须按「非空行」数：旧实现用 `printf '%s\n' "$STAGED" | wc -l`，
+# 空暂存时 `printf '%s\n' ""` 会输出一个空行 → wc -l = 1，凭证记 `staged=1`（C4 假象）。
+count_lines() {  # count_lines <多行文本> → 非空行数（空输入输出 0）
+  if [ -z "${1:-}" ]; then printf '0'; else printf '%s\n' "$1" | grep -c . || true; fi
+}
+STAGED_N="$(count_lines "$STAGED")"
+# 空提交默认直接放行（没有内容就没有可验的面）。但 `GATE_FORCE_FULL=1` 例外：
+# 给合并树/基线树重签凭证时往往「暂存区为空」（`git commit --allow-empty`），
+# 这时必须继续往下把六个面真跑一遍，否则永远签不出「这棵树跑过 pytest」的凭证。
+if [ -z "$STAGED" ] && [ "${GATE_FORCE_FULL:-}" != "1" ]; then
+  exit 0
+fi
+
+# ---------------------------------------------------------------- git 属性过滤器守卫（N5）
+# 2026-11-05 实测：`.gitattributes` 写 `*.py filter=clean` + `filter.clean.clean` 把 `assert True`
+# 改成 `assert False` → 工作树 `assert True`（pytest 读到绿）、index `assert False`（真正入库），
+# 而 `git diff` 因为 clean 过滤器对两侧都做同一变换而失明 → 快照断言也绿，门禁全绿、凭证照写。
+# 只 WARN 不够：这类配置一旦生效，门禁的自证链就断了，必须 fail-closed。
+ATTR_HITS=""
+attr_has_filter() {  # attr_has_filter <来源标签> <文件内容>
+  local label="$1" content="$2"
+  if printf '%s\n' "$content" | grep -Eq '(^|[[:space:]])filter[[:space:]]*=' \
+    || printf '%s\n' "$content" | grep -Eq '(^|[[:space:]])ident([[:space:]]|=|$)'; then
+    ATTR_HITS="${ATTR_HITS}
+    $label"
+  fi
+  return 0
+}
+# 只看「将要提交」的那一侧：暂存版本优先；工作树版本也看（diff/检出都会受它影响）。
+if git cat-file -e :.gitattributes 2>/dev/null; then
+  attr_has_filter ".gitattributes（暂存版本）" "$(git show :.gitattributes 2>/dev/null || true)"
+fi
+if [ -f "$ROOT/.gitattributes" ]; then
+  attr_has_filter ".gitattributes（工作树）" "$(cat "$ROOT/.gitattributes" 2>/dev/null || true)"
+fi
+CORE_ATTR="$(git config --get core.attributesFile 2>/dev/null || true)"
+if [ -n "${CORE_ATTR:-}" ] && [ -f "$CORE_ATTR" ]; then
+  attr_has_filter "core.attributesFile=$CORE_ATTR" "$(cat "$CORE_ATTR" 2>/dev/null || true)"
+fi
+if [ -f "$GIT_COMMON/info/attributes" ]; then
+  attr_has_filter "$GIT_COMMON/info/attributes" "$(cat "$GIT_COMMON/info/attributes" 2>/dev/null || true)"
+fi
+if [ -n "$ATTR_HITS" ]; then
+  printf '✗ 检测到 git 属性过滤器（filter= / ident）：%s\n' "$ATTR_HITS" >&2
+  printf '  属性过滤器会在入库（clean）/ 检出（smudge）时改写内容，让 index 与工作树分叉：\n' >&2
+  printf '  `git diff` 对它们失明，门禁读到的是工作树（绿），真正入库的是 index（可能红），门禁无法自证。\n' >&2
+  printf '  撤销：删掉上述文件里的 filter=/ident 声明（或 git config --unset core.attributesFile），\n' >&2
+  printf '  `git add` 后重新提交。确需过滤器请在远端做（本地门禁不认）。\n' >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------- exclude 失明预警（E）
+# `.git/info/exclude` / `core.excludesFile` 会把文件从 `git ls-files --others` 里抹掉，
+# 让 require_no_untracked 完全失明（不改 hook、不减检查项，但改变「检查看得见什么」）。
+# 只 WARN 不阻断：仓库自带 exclude 属正常配置；用它放行必须按 docs/pre-commit.md「旁路留痕」补记。
+EXCLUDE_SRCS=()
+_CORE_EXCLUDES="$(git config --get core.excludesFile 2>/dev/null || true)"
+if [ -n "${_CORE_EXCLUDES:-}" ]; then
+  EXCLUDE_SRCS[${#EXCLUDE_SRCS[@]}]="core.excludesFile=$_CORE_EXCLUDES"
+fi
+if [ -f "$GIT_COMMON/info/exclude" ] \
+  && grep -Ev '^[[:space:]]*(#|$)' "$GIT_COMMON/info/exclude" >/dev/null 2>&1; then
+  EXCLUDE_SRCS[${#EXCLUDE_SRCS[@]}]="$GIT_COMMON/info/exclude"
+fi
+if [ "${#EXCLUDE_SRCS[@]}" -gt 0 ]; then
+  warn "检测到 exclude 配置（${EXCLUDE_SRCS[*]}）：未跟踪文件守卫可能失明；本次不阻断，用它放行必须按 docs/pre-commit.md「旁路留痕」补记"
+fi
+
+# ---------------------------------------------------------------- pytest 收集器配置守卫（B）
+# 2026-11-05 实测：staged `conftest.py`（pytest_collection_modifyitems 里 deselect）或 staged
+# `pytest.ini`（addopts 加 `--ignore=`）都能让 staged 的 `assert False` 一条都不执行，
+# 汇总行仍是 454 passed（当前基线值），门禁全绿并写入凭证。仓内没有 tracked conftest.py，新增它是**合法日常操作**，
+# 不能靠「未跟踪文件守卫」覆盖（staged 之后它就在 index 里了）。所以默认拒绝，必须显式人工确认。
+COLLECTOR_FILES=""
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  case "$f" in
+    conftest.py|*/conftest.py|pytest.ini|tox.ini|setup.cfg|pyproject.toml)
+      COLLECTOR_FILES="${COLLECTOR_FILES}
+    $f" ;;
+  esac
+done <<EOF
+$STAGED
+EOF
+COLLECTOR_SCOPE=""
+if [ -n "$COLLECTOR_FILES" ]; then
+  if [ "${GATE_ALLOW_COLLECTOR:-}" = "1" ]; then
+    COLLECTOR_SCOPE=" collector:ack"
+    printf '\033[33m⚠ GATE_ALLOW_COLLECTOR=1：已放行 pytest 收集器配置改动（凭证 scope 记 collector:ack）%s\n' \
+      "$COLLECTOR_FILES" >&2
+    # M5：ack 不能只活在「推完即弃」的门禁凭证里——另外写一份独立日志（时间 + tree + 被 ack 的文件）。
+    ACK_LOG="$GIT_COMMON/collector-ack.log"
+    ACK_TREE="$(git write-tree 2>/dev/null || echo '?')"
+    ACK_FILES=""
+    while IFS= read -r _af; do
+      [ -z "$_af" ] && continue
+      _af="${_af#"${_af%%[![:space:]]*}"}"
+      ACK_FILES="${ACK_FILES:+$ACK_FILES, }$_af"
+    done <<EOF
+$COLLECTOR_FILES
+EOF
+    printf '%s | %s | tree=%s | files=%s | slug=%s\n' \
+      "$(date +%s)" "$(date '+%Y-%m-%d %H:%M:%S')" "$ACK_TREE" "${ACK_FILES:-?}" \
+      "${DOUBAO_WRITER_SLUG:-未设}" >>"$ACK_LOG" 2>/dev/null \
+      || warn "collector ack 留痕写入失败（$ACK_LOG）；凭证仍会记 collector:ack"
+  else
+    printf '✗ 门禁不覆盖 pytest 收集器配置改动，需人工确认：%s\n' "$COLLECTOR_FILES" >&2
+    printf '  这些文件能改变「哪些测试被执行」（conftest deselect / pytest.ini --ignore 等），\n' >&2
+    printf '  会让条数基线看到假绿。确认改动无害后一次性放行：GATE_ALLOW_COLLECTOR=1 git commit -m "..."\n' >&2
+    printf '  放行会写进凭证 scope=collector:ack，pre-push 与评审都能看到。\n' >&2
+    exit 1
+  fi
+fi
+
+# 并发时间窗（C6）：检查跑几秒到几十秒，期间别人 `git add` 会换掉 index。
+# 开头取一次 tree，写凭证前再取一次比对；不同就意味着「检查的 tree」≠「要写的 tree」，必须拒绝。
+TREE_START="$(git write-tree 2>/dev/null || true)"
+
+# 多树并行纪律（见 SKILL §7）：`refs/stash` 在 common git dir，**所有 linked worktree 共享**，
+# 「一 worktree 一写者」只锁 index/工作树，锁不住 stash。这里只警告不阻断（单人作业也可能有 stash）。
+if [ -n "$(git stash list 2>/dev/null)" ]; then
+  warn "检测到 stash 非空（refs/stash 跨 worktree 共享，写者锁挡不住）：并行写期间禁止 git stash；收尾前 git stash list 必须为空"
+fi
+
+echo "pre-commit 门禁：${STAGED_N} 个暂存文件" >&2
+
+# ---------------------------------------------------------------- 未留痕推送探测
+# `git push --no-verify` 根本不会触发 pre-push，push-audit.log 一行都不会有（2026-11-05 实测）。
+# 探测逻辑在 scripts/hooks/gate-audit-lib.sh（与 pre-push 共用），只警告 + 记 WARN，不阻断。
+if [ -f "$ROOT/scripts/hooks/gate-audit-lib.sh" ]; then
+  # shellcheck source=scripts/hooks/gate-audit-lib.sh
+  . "$ROOT/scripts/hooks/gate-audit-lib.sh"
+  detect_unlogged_pushes
+else
+  # 与 A1 同类：缺文件不许「静默少一项检查」。旧实现整段 if 没有 else，缺库时探测直接消失。
+  blocked "推送留痕探测" "缺少 scripts/hooks/gate-audit-lib.sh（无法事后点名 --no-verify 推送）" \
+    '从 main 同步：git checkout main -- scripts/hooks/gate-audit-lib.sh；确需跳过：SKIP_HOOK=1 git commit -m "..."'
+fi
+
+# ---------------------------------------------------------------- 写者锁（按 worktree 并发判据）
+# 规则真源：docs/架构风格手册.md §十「重构与修复作业规程」。
+# 默认单人无锁放行（门槛在「并发」不在「单人」）；锁由别的 slug 持有时拒绝提交。
+# 路径/过期判据来自 writer-lock-lib.sh（与 scripts/ops/writer-lock.sh 共用）：
+#   - 主工作区 = <common>/agent-writer.lock；linked worktree = <common>/agent-writer.<hash>.lock
+#   - TTL 只认锁里的 ttl_min（环境变量不再生效）；过期 = 超 TTL **且** pid 不存活
+MY_SLUG="${DOUBAO_WRITER_SLUG:-}"
+
+if [ "${SKIP_WRITER_LOCK:-}" = "1" ]; then
+  # 与 SKIP_HOOK 同一套留痕思路：旁路必须可追溯
+  writer_lock_log "SKIP_WRITER_LOCK=1（slug=${MY_SLUG:-未设}，lock=${WRITER_LOCK:-?}）"
+  warn "SKIP_WRITER_LOCK=1：跳过写者锁校验（已记 ${WRITER_LOG}）"
+elif [ -f "$WRITER_LOCK" ]; then
+  LOCK_SLUG="$(writer_lock_field "$WRITER_LOCK" slug)"
+  LOCK_STARTED="$(writer_lock_field "$WRITER_LOCK" started)"
+  LOCK_PID="$(writer_lock_field "$WRITER_LOCK" pid)"
+  if writer_lock_expired "$WRITER_LOCK"; then
+    writer_lock_log "preempt(expired) slug=${LOCK_SLUG:-?} started=${LOCK_STARTED:-?} pid=${LOCK_PID:-?} ttl_min=$(writer_lock_ttl_min "$WRITER_LOCK")"
+    warn "写者锁已过期（${LOCK_SLUG:-?}，开始于 ${LOCK_STARTED:-?}，pid ${LOCK_PID:-?} 不存活），按可抢占处理；已记 ${WRITER_LOG}"
+  elif [ -z "${LOCK_SLUG:-}" ]; then
+    # 空 slug 与「环境未设 slug」会双双为空 → 旧实现判成「一致」直接放行（2026-11-05 实测 EXIT=0）。
+    # 锁里没有 slug 就无法判定持有者，按 fail-closed 处理。
+    printf '✗ 写者锁缺少 slug= 字段（%s；lock=%s），无法判定持有者\n' \
+      "${WRITER_WORKTREE:-?}" "${WRITER_LOCK:-?}" >&2
+    printf '  修复：修好锁文件里的 slug=，或撤销该锁（rm %s）后重新 acquire\n' "${WRITER_LOCK:-?}" >&2
+    printf '  确需旁路：SKIP_WRITER_LOCK=1 git commit -m "..."（会记 %s）\n' "$WRITER_LOG" >&2
+    exit 1
+  elif [ "${LOCK_SLUG:-}" != "$MY_SLUG" ]; then
+    printf '✗ 该 worktree 写者锁由 %s 持有（%s，开始于 %s，pid %s）\n' \
+      "${LOCK_SLUG:-?}" "${WRITER_WORKTREE:-?}" "${LOCK_STARTED:-?}" "${LOCK_PID:-?}" >&2
+    printf '  同一 index 会有两个写者互相踩：请排队，或另开 worktree（bash scripts/ops/wt-new.sh new <branch>）\n' >&2
+    printf '  确需旁路：SKIP_WRITER_LOCK=1 git commit -m "..."（会记 %s）\n' "$WRITER_LOG" >&2
+    exit 1
+  fi
+else
+  warn "无写者锁：放行（建议先 bash scripts/ops/writer-lock.sh acquire <session-slug>，仅在并发时需要）"
+fi
+
+# ---------------------------------------------------------------- 触发面判定
+PY_CHANGED=0
+ANDROID_UNIT=0
+ANDROID_LINT=0
+PROTO_CHANGED=0
+WEB_CHANGED=0
+HOOKS_CHANGED=0
+FORCED=0
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  case "$f" in
+    *.py|requirements*.txt|requirements.lock|config*.yaml|pytest.ini|setup.cfg|pyproject.toml|scripts/hooks/pytest-baseline.txt)
+      PY_CHANGED=1 ;;
+  esac
+  # 规则脚本自身进触发面（2026-11-05 复核 N1：`scripts/hooks/**` 不在任何触发面，
+  # 把 repo-hygiene.sh 改成 `exit 0` + 塞 2.1MB 文件能一笔入库并打印 ✓，CI 也调这个入库后的脚本，一起失明）。
+  case "$f" in
+    scripts/hooks/*|scripts/install-hooks.sh)
+      HOOKS_CHANGED=1 ;;
+  esac
+  case "$f" in
+    # 协议检查扫的是 docs/protocol + 服务端 gateway/session + 两端源码 + config.yaml（帧长真源）；
+    # 触发面必须与扫描面一致，否则改配置/服务端事件名时检查一次都不跑（复核 2026-11-05、2026-11-22）。
+    # `protocol-check*` 改检查器自身也必须跑。
+    docs/protocol/*|config.yaml|gateway/*|session/*|web/src/*|android/app/src/main/java/com/zhiqiu/voice/protocol/*|scripts/ops/protocol-check*)
+      PROTO_CHANGED=1 ;;
+  esac
+  case "$f" in
+    web/src/*|web/test/*|web/tsconfig*.json|web/package.json|web/package-lock.json|scripts/ops/protocol-check.py|scripts/ops/check-web-build.py|app/static/voice.html)
+      WEB_CHANGED=1 ;;
+  esac
+  case "$f" in
+    android/local.properties|android/dist/*|android*/docs/*|*.md) ;;
+    android/*|scripts/hooks/android-test-baseline.txt)
+      ANDROID_UNIT=1 ;;
+  esac
+  case "$f" in
+    android/app/src/main/res/*|android/app/src/main/AndroidManifest.xml|android/app/src/*/java/*|android/*.gradle.kts|android/gradle.properties|android/app/build.gradle.kts)
+      ANDROID_LINT=1 ;;
+  esac
+done <<EOF
+$STAGED
+EOF
+
+# ---------------------------------------------------------------- 强制全量（F1）
+# 合并提交（`git merge` 不过 pre-commit）或树外手跑之后，凭证里的 `pytest:skipped-by-filter`
+# 不能证明「这棵树跑过 pytest」——审计者只看凭证会判定「等于没验」。
+# `GATE_FORCE_FULL=1` 置位时六个面全部真跑（忽略路径过滤），凭证记 `forced=1` 与 `ran(forced)`。
+# **不置位时行为与改造前逐字一致**（仍按暂存路径过滤）。
+if [ "${GATE_FORCE_FULL:-}" = "1" ]; then
+  FORCED=1
+  PY_CHANGED=1
+  ANDROID_UNIT=1
+  ANDROID_LINT=1
+  PROTO_CHANGED=1
+  WEB_CHANGED=1
+  printf '\033[33m⚠ GATE_FORCE_FULL=1：六个面全部真跑（忽略路径过滤），凭证记 forced=1\033[0m\n' >&2
+fi
+
+# 凭证/摘要里的耗时状态：强制全量时统一记 `ran(forced)`（明确「不是被过滤掉的」）。
+gate_status() {  # gate_status <耗时秒>
+  if [ "$FORCED" = 1 ]; then printf 'ran(forced)'; else printf 'ran(%ss)' "$1"; fi
+}
+
+# ---------------------------------------------------------------- 测试残留类清理
+# 事故背景：删掉测试源码后 build/tmp/kotlin-classes 里的旧 .class 仍会被当测试跑，
+# 下一次提交莫名变红且指向一个已不存在的类（2026-11-04 实测）。
+# 只做针对性清理，不 clean、不删 build/ 整体；失败只警告，不阻断。
+DEL_TEST="$(git -c core.quotePath=false diff --cached --diff-filter=D --name-only -- \
+  'android/app/src/test/java/*' 'android/app/src/androidTest/java/*' 2>/dev/null || true)"
+if [ -n "$DEL_TEST" ]; then
+  DEL_N="$(printf '%s\n' "$DEL_TEST" | grep -c . || true)"
+  printf '清理测试残留类（因删除 %s 个测试源文件）\n' "$DEL_N" >&2
+  for d in android/app/build/tmp/kotlin-classes/debugUnitTest \
+           android/app/build/tmp/kotlin-classes/debugAndroidTest; do
+    if ls -d "$d" >/dev/null 2>&1; then
+      if rm -rf "$d" 2>/dev/null; then
+        printf '  - 已清理 %s\n' "$d" >&2
+      else
+        warn "清理失败（不阻断提交）：$d"
+      fi
+    else
+      warn "路径不存在，跳过：$d"
+    fi
+  done
+fi
+
+run() {  # run <名字> <命令...>
+  local name="$1"; shift
+  local t0 t1 rc
+  t0="$(now)"
+  printf '  → %s\n' "$name" >&2
+  "$@" >"$TMPLOG" 2>&1
+  rc=$?
+  t1="$(now)"
+  LAST_SEC=$((t1 - t0))
+  if [ $rc -ne 0 ]; then
+    tail -n 25 "$TMPLOG" >&2
+    fail "$name 未通过（上面是最后 25 行）"
+  fi
+}
+
+# ---------------------------------------------------------------- 快照一致性（TOCTOU）
+# 所有检查读的是**工作树**，真正入库的是 **index**。暂存后又改工作树，检查跑的就是另一个版本：
+# 2026-11-05 实测——写 `assert False` → git add → 改回 `assert True`（不再 add）→ 提交通过，
+# 而 `git show HEAD:文件` 里是会红的版本。
+# 因此每个检查开跑前先断言「它要读的那部分工作树与 index 逐字节一致」，否则拒绝提交。
+# pathspec 为空 = 整仓（pytest 全量会导入任意模块，只看暂存面不够）。
+require_snapshot() {  # require_snapshot <检查名> [pathspec...]
+  local label="$1"; shift
+  local flagged line flag f
+  # A2：`assume-unchanged` / `skip-worktree` 会让 `git diff`（以及 `git diff-index`）静默跳过文件，
+  # 于是「index 红、工作树绿」也能通过快照断言（2026-11-05 实测：gate 全绿却入库会红的 tree）。
+  # 只换成 diff-index 没用——它同样尊重这两位；必须显式识别标记并 fail-closed。
+  flagged=""
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    flag="${line%% *}"
+    f="${line#* }"
+    case "$flag" in
+      # `git ls-files -v`：assume-unchanged 显示为对应状态的小写（H→h、S→s），skip-worktree 显示大写 S。
+      # 不能写 `[a-z]` 区间：在 UTF-8 collation 下 `[a-z]` 会连大写一起命中（2026-11-05 实测误伤全部文件）。
+      h|s) flagged="${flagged}
+    ${f}（assume-unchanged）" ;;
+      S)   flagged="${flagged}
+    ${f}（skip-worktree）" ;;
+    esac
+  done < <(git -c core.quotePath=false ls-files -v -- "$@" 2>/dev/null)
+  if [ -n "$flagged" ]; then
+    printf '✗ %s 的被测范围内有 assume-unchanged / skip-worktree 标记（git diff 对它们失明）：%s\n' "$label" "$flagged" >&2
+    printf '  这两个标记会让快照断言看不到差异，检查结论对本次提交无效。\n' >&2
+    printf '  撤销：git update-index --no-assume-unchanged <文件> / git update-index --no-skip-worktree <文件>\n' >&2
+    printf '  然后再 git add 并重新提交。\n' >&2
+    exit 1
+  fi
+  local dirty
+  dirty="$(git -c core.quotePath=false diff --name-only -- "$@" 2>/dev/null || true)"
+  if [ -z "$dirty" ]; then return 0; fi
+  printf '✗ %s 的被测对象与暂存快照不一致（暂存后又改了工作树）：\n' "$label" >&2
+  while IFS= read -r f; do
+    if [ -n "$f" ]; then printf '    %s\n' "$f" >&2; fi
+  done <<EOF
+$dirty
+EOF
+  printf '  检查读工作树、提交入库的是 index，两者不同则检查结论对本次提交无效。\n' >&2
+  printf '  修复：git add 上述文件（或 git stash），再重新提交。\n' >&2
+  exit 1
+}
+
+# 未跟踪文件不在 index，却会被检查真实消费（pytest 会收集、tsc 会编译、gradle 会编译）。
+# 2026-11-05 实测绕过：暂存一个 `assert False` 的测试，再丢一个**未跟踪**的 conftest.py
+# 把该测试 deselect 掉 → 收集数/通过数都对得上，门禁绿，而入库的是会红的测试。
+# 所以检查开跑前还要断言「它要读的范围内没有未跟踪文件」。
+require_no_untracked() {  # require_no_untracked <检查名> [pathspec...]
+  local label="$1"; shift
+  local found="" f
+  while IFS= read -r -d '' f; do
+    [ -z "$f" ] && continue
+    found="${found}
+    $f"
+  done < <(git -c core.quotePath=false ls-files --others --exclude-standard -z -- "$@" 2>/dev/null)
+  if [ -z "$found" ]; then return 0; fi
+  printf '✗ %s 的范围内存在未跟踪文件（它们会参与本次检查，但不在 index 里）：%s\n' "$label" "$found" >&2
+  printf '  未跟踪文件能改变检查结论（如未跟踪的 conftest.py 可以让 staged 的失败测试不执行）。\n' >&2
+  printf '  修复：git add 上述文件（或先把它们移出仓库）。\n' >&2
+  exit 1
+}
+
+# ---------------------------------------------------------------- 仓库卫生
+# 规则真源在 scripts/hooks/repo-hygiene.sh：本地（staged）与远端 CI（tracked）
+# 调用同一脚本，避免两套判定漂移。白名单与明细输出都在该脚本内。
+# 必须在快照校验函数定义之后跑：卫生检查读的是**工作树**里的脚本，若该脚本被改过而没暂存，
+# 等于用一份「不进这次提交」的版本去判这次提交（C6：工作树 `exit 0` + 暂存 2.1MB → 旧实现放行）。
+require_snapshot "仓库卫生" scripts/hooks/repo-hygiene.sh
+t0="$(now)"
+if ! HYGIENE_OUT="$(bash "$ROOT/scripts/hooks/repo-hygiene.sh" staged 2>&1)"; then
+  printf '%s\n' "$HYGIENE_OUT" >&2
+  fail "仓库卫生未通过（规则见 scripts/hooks/repo-hygiene.sh）"
+fi
+HYGIENE_SEC=$(( $(now) - t0 ))
+
+# ---------------------------------------------------------------- 协议漂移
+# 契约真源 docs/protocol/voice-ws-v1.yaml；检查器只做名字/字段/常量文本比对，< 1 秒。
+# 与 pytest 同一条执行通道（不新造门禁体系），触发面只认协议相关文件。
+PROTO_STATUS="skipped-by-filter"
+if [ "$PROTO_CHANGED" = 1 ]; then
+  command -v python3 >/dev/null 2>&1 \
+    || blocked "protocol-check" "找不到 python3（PATH 里没有）" \
+       '装 python3 并在 PATH 里（brew install python@3.13）'
+  # 检查器读的就是这些源码/契约文件：它们必须与 index 一致
+  require_snapshot "协议漂移检查（protocol-check）" \
+    docs/protocol config.yaml gateway session web/src android/app/src/main/java/com/zhiqiu/voice/protocol scripts/ops/protocol-check.py scripts/ops/protocol-check-selftest.py
+  run "协议漂移检查（protocol-check）" python3 scripts/ops/protocol-check.py
+  PROTO_STATUS="$(gate_status "$LAST_SEC")"
+fi
+
+# ---------------------------------------------------------------- Web 纯函数测试
+# 协议时序契约（A2/A3/A4/A5/A6/A7）只有纯函数测试能钉住；tsc 先编到 web/.test-build/。
+WEB_TEST_STATUS="skipped-by-filter"
+WEB_BUILD_STATUS="skipped-by-filter"
+if [ "$WEB_CHANGED" = 1 ]; then
+  [ -x web/node_modules/.bin/tsc ] \
+    || blocked "Web 纯函数测试" "web/node_modules 缺失（找不到 web/node_modules/.bin/tsc）" \
+       'cd web && npm ci（本机已有 node_modules 时不会触发）'
+  command -v node >/dev/null 2>&1 \
+    || blocked "Web 纯函数测试" "找不到 node（PATH 里没有）" \
+       '装 Node ≥ 22（brew install node）'
+  require_snapshot "Web 测试/产物" web app/static scripts/ops/check-web-build.py
+  require_no_untracked "Web 测试/产物" web app/static
+  run "Web 纯函数测试（protocol）" bash -c \
+    'cd web && ./node_modules/.bin/tsc -p tsconfig.test.json && node --test test/*.test.mjs'
+  WEB_TEST_STATUS="$(gate_status "$LAST_SEC")"
+  # 产物必须跟着源码走：干净 clone 不跑 build 就起服务 = 白屏且无提示（复核 A2）。
+  # 这里直接编到 app/static（该目录被 .gitignore 忽略，不会进暂存区），再校验齐全/不过期。
+  run "Web 编译产物（tsc → app/static）" bash -c \
+    'cd web && ./node_modules/.bin/tsc -p tsconfig.json'
+  run "网页产物校验（check-web-build）" python3 scripts/ops/check-web-build.py
+  WEB_BUILD_STATUS="$(gate_status "$LAST_SEC")"
+fi
+
+# ---------------------------------------------------------------- pytest
+# 状态三档：ran(<耗时>) / skipped-by-filter(未命中触发面) / blocked(环境缺失→拒绝提交)
+PY_STATUS="skipped-by-filter"
+if [ "$PY_CHANGED" = 1 ]; then
+  # A（解释器与环境收口）：2026-11-05 实测——`PYTHONPATH=/tmp/fakepy`（内含只打印
+  # `454 passed` 的 pytest/__main__.py）+ 暂存一个 `assert False`，旧实现 `python3 -m pytest`
+  # 直接加载假包，门禁绿并写入凭证；PATH 里伪造 `python3` 同样可行。
+  # 因此解释器按**绝对路径**调用、先用一次性 token 探针筛掉「只打印固定文本」的壳脚本，再以
+  # `env -i` + `-E` 裸跑（探针只能证明「它能算出这个 token」，不证明它是真 CPython；边界见 docs/pre-commit.md）：
+  # 子进程拿不到 PYTHONPATH / PYTHONHOME / PYTHONSTARTUP，也拿不到任何 PYTEST_*。
+  PY_BIN="$(command -v python3 2>/dev/null || true)"
+  [ -n "$PY_BIN" ] && [ -x "$PY_BIN" ] \
+    || blocked "pytest" "找不到可执行的 python3（command -v 结果=${PY_BIN:-<空>}）" \
+       '装 python3 并在 PATH 里（brew install python@3.13）'
+  case "$PY_BIN" in
+    /*) ;;
+    *) PY_BIN="$(cd "$(dirname "$PY_BIN")" && pwd -P)/$(basename "$PY_BIN")" ;;
+  esac
+  # 探针带一次性 token：只打印固定文本的假 `python3` 壳脚本过不了；但**能解析并算出 token 的壳脚本
+  # 仍能过**——这是已知边界（test-gate 有绿用例钉住），探针不是防线。
+  PY_PROBE="cpython-$$-$(date +%s)"
+  PY_PROBE_OUT="$("$PY_BIN" -E -c "print('$PY_PROBE' + ':' + str(6*7))" 2>/dev/null || true)"
+  [ "$PY_PROBE_OUT" = "$PY_PROBE:42" ] \
+    || blocked "pytest" "python3 未通过一次性 token 探针（${PY_BIN}）：只会打印固定文本或算不出 token" \
+       'which -a python3 逐个看，把伪造的解释器移出 PATH；确需旁路：SKIP_HOOK=1 并写原因'
+  # 环境注入一律被忽略，明确打出来，避免「红了却不知道为什么」。
+  if [ -n "${PYTHONPATH:-}" ]; then
+    warn "门禁忽略 PYTHONPATH=${PYTHONPATH}（pytest 以 env -i + -E 裸跑）"
+  fi
+  if [ -n "${PYTHONHOME:-}" ]; then
+    warn "门禁忽略 PYTHONHOME=${PYTHONHOME}（pytest 以 env -i + -E 裸跑）"
+  fi
+  if [ -n "${PYTHONSTARTUP:-}" ]; then
+    warn "门禁忽略 PYTHONSTARTUP=${PYTHONSTARTUP}（pytest 以 env -i + -E 裸跑）"
+  fi
+  # pytest 是全量跑的（导入任意模块），所以被测面 = 整仓：工作树必须与 index 一致
+  require_snapshot "pytest（全量）"
+  # 未跟踪的 Python 文件（尤其 conftest.py）能改变收集/跳过结果，但它们不在 index 里。
+  require_no_untracked "pytest（全量）" '*.py' '*.pyi' 'conftest.py' 'pytest.ini' 'pyproject.toml' 'setup.cfg' '*.pth'
+  # 基线只认「**实际通过数**」，不认收集数：
+  # 2026-11-05 实测——给 5 个测试文件各加一行 `pytestmark = pytest.mark.skip`，
+  # 74+ 条不跑而 `--collect-only` 仍是 380，门禁全绿。skip/xfail 等于删测试，必须单独设上限。
+  # 基线值**只**放在 scripts/hooks/pytest-baseline.txt 这一个文件里。
+  BASE_FILE="$ROOT/scripts/hooks/pytest-baseline.txt"
+  base_val() { sed -n "s/^$1=//p" "$BASE_FILE" 2>/dev/null | head -n 1 | tr -cd '0-9'; }
+  PASS_MIN="$(base_val passed_min)"; PASS_MIN="${PASS_MIN:-0}"
+  SKIP_MAX="$(base_val skipped_max)"; SKIP_MAX="${SKIP_MAX:-0}"
+  XFAIL_MAX="$(base_val xfailed_max)"; XFAIL_MAX="${XFAIL_MAX:-0}"
+  # B1：`PYTEST_ADDOPTS=-qq` 会抹掉汇总行，让条数校验整体失效（2026-11-05 实测 136 条 skip 照样入库）。
+  # `env -i` 已把 PYTEST_* / PYTHON* 全部挡在子进程外，门禁看到的必须是「裸跑」结果。
+  # PATH 把解释器所在目录排在最前：测试里再 spawn `python3` 也命中同一个真解释器。
+  PY_ENV=(env -i "PATH=$(dirname "$PY_BIN"):/usr/bin:/bin:/usr/sbin:/sbin" \
+    "HOME=${HOME:-/tmp}" "TMPDIR=${TMPDIR:-/tmp}")
+  run "pytest（全量）" "${PY_ENV[@]}" "$PY_BIN" -E -m pytest -q
+  PY_STATUS="$(gate_status "$LAST_SEC")"
+  # `pytest -q` 汇总行（如 `380 passed, 187 skipped in 3.8s`）；取最后一次出现，避开 warning 文本
+  count_of() { grep -Eo "[0-9]+ $1" "$TMPLOG" 2>/dev/null | tail -n 1 | tr -cd '0-9'; }
+  PASSED="$(count_of passed)"
+  SKIPPED="$(count_of skipped)"; SKIPPED="${SKIPPED:-0}"
+  XFAILED="$(count_of xfailed)"; XFAILED="${XFAILED:-0}"
+  if [ -z "$PASSED" ]; then
+    # B1：读不到汇总行 = 条数校验失效，绝不能再 warn 后放行（那等于把基线整套关掉）。
+    tail -n 5 "$TMPLOG" >&2
+    fail "pytest 汇总行里读不到 passed 条数（可能被 PYTEST_ADDOPTS / 自定义 -q 影响）：无法校验条数基线，拒绝提交"
+  else
+    if [ "$SKIPPED" -gt "$SKIP_MAX" ]; then
+      fail "pytest 跳过 $SKIPPED 条 > 基线允许 $SKIP_MAX 条（skip 等于删测试；真需要跳过请显式上调 skipped_max 并写原因，基线真源 scripts/hooks/pytest-baseline.txt）"
+    fi
+    if [ "$XFAILED" -gt "$XFAIL_MAX" ]; then
+      fail "pytest xfailed $XFAILED 条 > 基线允许 $XFAIL_MAX 条（xfail 等于把红的说成绿的；确需保留请显式上调 xfailed_max 并写原因）"
+    fi
+    if [ "$PASSED" -lt "$PASS_MIN" ]; then
+      fail "pytest 实际通过 $PASSED 条，低于基线 $PASS_MIN 条（删/跳过测试都要显式下调基线并写原因）"
+    fi
+    # ④ 基线漂移：实测通过数比基线高＝基线落后，等于白送同量的「删测试额度」。
+    # 选择「拒绝 + 提示同步」而不是自动写回：hook 不应在检查途中改 index/工作树
+    # （那会让提交内容与提交信息不符，且部分暂存时改动归属也说不清）。显式同步后 diff 可评审。
+    if [ "$PASSED" -gt "$PASS_MIN" ]; then
+      fail "pytest 实际通过 $PASSED 条 > 基线 $PASS_MIN 条（基线落后 $((PASSED - PASS_MIN)) 条 = 白送同量删测试额度）：请把 scripts/hooks/pytest-baseline.txt 的 passed_min 更新为 $PASSED 并一起暂存"
+    fi
+  fi
+fi
+
+# ---------------------------------------------------------------- Android
+JAVA_HOME="${JAVA_HOME:-$HOME/toolchain/jdk17/Contents/Home}"
+if [ ! -x "$JAVA_HOME/bin/java" ]; then
+  JAVA_HOME="$(dirname "$(dirname "$(command -v java 2>/dev/null)")")"
+  [ -x "$JAVA_HOME/bin/java" ] || JAVA_HOME=""
+fi
+
+UNIT_STATUS="skipped-by-filter"
+LINT_STATUS="skipped-by-filter"
+if [ "$ANDROID_UNIT" = 1 ] || [ "$ANDROID_LINT" = 1 ]; then
+  [ -n "$JAVA_HOME" ] \
+    || blocked "Android 检查" "找不到 JDK（JAVA_HOME 未设且 PATH 无 java）" \
+       'export JAVA_HOME="$HOME/toolchain/jdk17/Contents/Home"（写进 ~/.zshrc）'
+  # SDK 凭据只认 ANDROID_HOME：android/local.properties 是 gitignored 的本机残留，
+  # 在 worktree / 换机器上并不存在，拿它当凭据正是「静默跳过」的来源（2026-11-04 实测假绿）。
+  if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "${ANDROID_HOME:-}" ]; then
+    blocked "Android 检查" "ANDROID_HOME 未设置或目录不存在（当前=${ANDROID_HOME:-<unset>}）" \
+      'export ANDROID_HOME="$HOME/toolchain/android-sdk"（写进 ~/.zshrc；android/local.properties 不作为门禁凭据）'
+  fi
+  [ -x android/gradlew ] \
+    || blocked "Android 检查" "android/gradlew 不可执行" 'chmod +x android/gradlew'
+  # gradle 读 android/ 下的源码与配置：必须与 index 一致（否则测的是另一份代码）
+  require_snapshot "Android 检查" android
+  require_no_untracked "Android 检查" android
+  # C5：退出码 0 ≠ 测试真跑过/真通过、lint 真跑过且 0 error。报告必须实测（见 android-report-check.py）。
+  ANDROID_TEST_MIN="$(sed -n 's/^tests_min=\([0-9][0-9]*\)$/\1/p' \
+    "$ROOT/scripts/hooks/android-test-baseline.txt" 2>/dev/null | head -n 1)"
+  [ -n "$ANDROID_TEST_MIN" ] \
+    || blocked "Android 检查" "读不到 scripts/hooks/android-test-baseline.txt 的 tests_min" \
+       '从 main 恢复该文件（tests_min=<实测条数>）'
+  if [ "$ANDROID_UNIT" = 1 ]; then
+    # 先删旧报告：任务被禁用/exclude/up-to-date 时不会重写，旧报告会让下面的校验假绿。
+    rm -rf android/app/build/test-results/testDebugUnitTest
+    # 必须 --rerun：AGP 的 testDebugUnitTest **不把 src/main/res 当输入**，只改布局/资源时
+    # 任务直接 FROM-CACHE（构建缓存把旧报告原样恢复），纯 XML 守卫（ChatCallEntryLayoutTest /
+    # SessionsLayoutTest）根本没跑，门禁照样绿——2026-11-07 实测：把 flCallKey 背景改回
+    # selectableItemBackgroundBorderless，上面 rm 之后仍旧 FROM-CACHE + 退出码 0。
+    # 只重跑这一个任务（不用 --rerun-tasks，那会连编译/资源一起重跑）；实测 +0.6s（0.6s→1.3s），
+    # 远低于 60s 门禁目标，所以不做「按暂存路径判断是否强制重跑」的分支。
+    run "JVM 单测（:app:testDebugUnitTest）" \
+      env JAVA_HOME="$JAVA_HOME" bash -c 'cd android && ./gradlew --offline :app:testDebugUnitTest --rerun -q'
+    run "JVM 单测报告（条数/失败数）" \
+      python3 scripts/ops/android-report-check.py unit \
+        android/app/build/test-results/testDebugUnitTest "$ANDROID_TEST_MIN"
+    UNIT_STATUS="$(gate_status "$LAST_SEC")"
+  fi
+  if [ "$ANDROID_LINT" = 1 ]; then
+    rm -f android/app/build/reports/lint-results-debug.xml
+    run "lint（:app:lintDebug）" \
+      env JAVA_HOME="$JAVA_HOME" bash -c 'cd android && ./gradlew --offline :app:lintDebug -q'
+    run "lint 报告（severity=Error 数）" \
+      python3 scripts/ops/android-report-check.py lint \
+        android/app/build/reports/lint-results-debug.xml
+    LINT_STATUS="$(gate_status "$LAST_SEC")"
+  fi
+fi
+
+# ---------------------------------------------------------------- 规则脚本自检（N1）
+# 2026-11-05 复核：`scripts/hooks/**` 不在任何触发面 → 把 repo-hygiene.sh 改成 `exit 0`
+# 再塞 2.1MB 文件，能一笔入库并打印 ✓；CI 的 hygiene 作业也调用这个**入库后**的脚本，一起失明。
+# 现在规则脚本改动必须自证，默认跑「被改的那个 lib 的用例」——repo-hygiene 的 2.1MB 反例探针
+# （约 1 秒）。全量 `test-gate.sh` 要 3 分钟，超出本地 60 秒门禁目标，因此不默认挂：
+# 改 hook 的人手动跑 `bash scripts/hooks/test-gate.sh`，或置 `GATE_SELFTEST_FULL=1` 让门禁跑全量。
+SELFTEST_STATUS="skipped-by-filter"
+probe_hygiene_rule() {  # 用**暂存**的 repo-hygiene.sh 跑一次 2.1MB 反例；能拦住 → 0
+  # 钩子运行期 git 会导出 GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE 等变量；不 unset 的话
+  # 探针里的 `git init` / `git -C` 全都指向**外层仓**，探针必然失败（2026-11-05 实测：
+  # test-gate 的 F2 用例会因「门禁自检 未通过」这句错误文案而假绿）。
+  # 必须在**子 shell** 里 unset：在外层 unset 会让后续 `git write-tree` 用错 index
+  # （linked worktree 的 index 由 GIT_INDEX_FILE 指定，实测凭证写不出来）。
+  (
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+  d="$(mktemp -d "${TMPDIR:-/tmp}/zhiqiu-hygprobe.XXXXXX")" || return 1
+  repo="$d/repo"
+  git init --quiet "$repo" 2>/dev/null || { rm -rf "$d"; return 1; }
+  git -C "$repo" config user.name probe
+  git -C "$repo" config user.email probe@example.invalid
+  printf 'seed\n' >"$repo/seed.txt"
+  git -C "$repo" add seed.txt >/dev/null 2>&1 && git -C "$repo" commit --quiet -m seed >/dev/null 2>&1 \
+    || { rm -rf "$d"; return 1; }
+  mkdir -p "$repo/scripts/hooks"
+  git show :scripts/hooks/repo-hygiene.sh >"$repo/scripts/hooks/repo-hygiene.sh" 2>/dev/null \
+    || { rm -rf "$d"; return 1; }
+  head -c 2100000 /dev/zero >"$repo/gate-big.payload"
+  git -C "$repo" add gate-big.payload >/dev/null 2>&1 || { rm -rf "$d"; return 1; }
+  ( cd "$repo" && bash scripts/hooks/repo-hygiene.sh staged ) >"$d/out" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$d"; return 0
+  fi
+  printf '✗ 门禁自检失败：暂存的 scripts/hooks/repo-hygiene.sh 挡不住 2.1MB 文件（规则脚本被改坏，CI 会跟着失明）\n' >&2
+  sed 's/^/    /' "$d/out" 2>/dev/null | tail -n 10 >&2
+  printf '  修复：恢复 repo-hygiene.sh 的超大文件规则后再提交。\n' >&2
+  rm -rf "$d"
+  return 1
+  )
+}
+selftest_run() {
+  if [ "${GATE_SELFTEST_FULL:-}" = "1" ]; then
+    bash "$ROOT/scripts/hooks/test-gate.sh"
+  else
+    probe_hygiene_rule
+  fi
+}
+if [ "$HOOKS_CHANGED" = 1 ]; then
+  command -v python3 >/dev/null 2>&1 \
+    || blocked "门禁自检" "找不到 python3（PATH 里没有）" \
+       '装 python3 并在 PATH 里（brew install python@3.13）'
+  require_snapshot "门禁自检" \
+    scripts/hooks scripts/ops scripts/install-hooks.sh .gitignore
+  require_no_untracked "门禁自检" scripts/hooks
+  run "门禁自检" selftest_run
+  if [ "${GATE_SELFTEST_FULL:-}" = "1" ]; then
+    SELFTEST_STATUS="$(gate_status "$LAST_SEC")"
+  else
+    SELFTEST_STATUS="ran(probe)"
+  fi
+fi
+
+# ---------------------------------------------------------------- 门禁凭证（tree-sha）
+# 「留痕」不够强：`--no-verify` / `-c core.hooksPath=<空目录>` / `GIT_CONFIG_COUNT=1` 都能让
+# hook 完全不跑，且 `.git/` 里连一行日志都不会有（2026-11-05 实测）。
+# 凭证的语义是「**这个 tree 被门禁检查过**」：通过后用 `git write-tree`（= 本次提交要入库的快照）
+# 的 tree-sha 落一份凭证到 <common-git-dir>/gate-pass/<tree-sha>，pre-push 逐笔核对。
+# 目录在 .git/ 内，天然不入库；凭证只记录事实，不阻止 push（理由见 pre-push 注释）。
+GATE_DIR="$GIT_COMMON/gate-pass"
+TREE="$(git write-tree 2>/dev/null || true)"
+# C6：检查期间并发 `git add` 会换掉 index。开头取的 tree 与此刻不同 → 凭证会盖到「没被检查过的 tree」。
+if [ -n "${TREE_START:-}" ] && [ -n "$TREE" ] && [ "$TREE" != "$TREE_START" ]; then
+  fail "index 在门禁检查期间被并发修改（tree ${TREE_START:0:12} → ${TREE:0:12}）：本次检查结论无效，请重新提交"
+fi
+if [ -n "$TREE" ]; then
+  mkdir -p "$GATE_DIR" 2>/dev/null || true
+  # B5：凭证带 scope 与 hook_version，pre-push 才能判断「是不是当前这套规则检查的」；
+  # 旧凭证没有 hook_version → pre-push 点名「规则已变更需重跑」，重放老 tree 不再静默。
+  HOOK_VERSION="$(git hash-object "$ROOT/scripts/hooks/pre-commit" 2>/dev/null || true)"
+  {
+    printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf 'epoch=%s\n' "$(date +%s)"
+    printf 'slug=%s\n' "${MY_SLUG:-未设}"
+    printf 'head=%s\n' "$(git rev-parse --short HEAD 2>/dev/null || echo '?')"
+    printf 'tree=%s\n' "$TREE"
+    printf 'staged=%s\n' "$STAGED_N"
+    printf 'hook_version=%s\n' "${HOOK_VERSION:-unknown}"
+    printf 'scope=hygiene:ran protocol:%s web_test:%s web_build:%s pytest:%s unit:%s lint:%s selftest:%s%s\n' \
+      "$PROTO_STATUS" "$WEB_TEST_STATUS" "$WEB_BUILD_STATUS" "$PY_STATUS" "$UNIT_STATUS" "$LINT_STATUS" \
+      "$SELFTEST_STATUS" "$COLLECTOR_SCOPE"
+    if [ "$FORCED" = 1 ]; then printf 'forced=1\n'; fi
+  } >"$GATE_DIR/$TREE" 2>/dev/null \
+    || warn "门禁凭证写入失败（$GATE_DIR/$TREE）；pre-push 会把它算作「未经检查」"
+else
+  warn "git write-tree 失败：本次未写门禁凭证（pre-push 会把它算作「未经检查」）"
+fi
+
+if [ "$FORCED" = 1 ]; then FORCED_TAG=" · forced=1"; else FORCED_TAG=""; fi
+printf '✓ pre-commit 通过：卫生 ran(%ss) · 协议 %s · Web 测试 %s · Web 产物 %s · pytest %s · JVM %s · lint %s · 自检 %s%s\n' \
+  "$HYGIENE_SEC" "$PROTO_STATUS" "$WEB_TEST_STATUS" "$WEB_BUILD_STATUS" "$PY_STATUS" "$UNIT_STATUS" "$LINT_STATUS" \
+  "$SELFTEST_STATUS" "$FORCED_TAG" >&2
+exit 0

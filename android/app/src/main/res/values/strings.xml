@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">知秋语音</string>
+
+    <string name="state_idle">待机</string>
+    <string name="state_listening">聆听中</string>
+    <!-- 切档预热：麦暂时不听，明确告诉用户要等多久 -->
+    <string name="state_asr_warming">识别模型加载中 · 约 %1$d 秒</string>
+    <!-- 预热失败：服务端不自动换档，让用户自己决定 -->
+    <string name="state_asr_failed">识别档加载失败 · 请在设置里切换</string>
+    <!-- 档位装配失败弹窗：听/说/大脑任一档加载不起来，提示用户手动去设置里改选 -->
+    <string name="slot_failed_title">档位加载失败</string>
+    <string name="slot_failed_go_settings">去设置</string>
+    <string name="slot_failed_ok">知道了</string>
+    <string name="state_transcribing">转写中</string>
+    <string name="state_thinking">思考中</string>
+    <!-- 对话页思考态用短名，避免和右侧麦克风面板挤在一行里被截断 -->
+    <string name="state_brain_ark">豆包</string>
+    <string name="state_brain_gateway">Gateway</string>
+    <string name="state_speaking">说话中</string>
+    <string name="state_speaking_hint">说话中 · 说「打断」也能停</string>
+    <string name="state_paused">已暂停 · 麦克风被占用</string>
+    <string name="state_suspended">已暂停 · 已让出麦克风</string>
+    <!-- 三段状态行：听到 → 在想 → 在说 -->
+    <string name="stage_heard">听到</string>
+    <string name="stage_thinking">在想</string>
+    <string name="stage_speaking">在说</string>
+    <!-- 断线原因：状态条追加在「重连中」后面 -->
+    <string name="conn_reason_network">网络不稳</string>
+    <string name="conn_reason_server">服务端不可达</string>
+    <string name="conn_reason_auth">登录已失效，请重新登录</string>
+    <string name="conn_reason_exhausted">自动重连已停（多次未成功）；网络恢复或点「重连」再试</string>
+    <!-- 读屏播报（隐藏 announcer 用）：只播粗粒度变化，思考/转写不播 -->
+    <string name="a11y_offline">服务已断开</string>
+    <string name="a11y_connecting">正在连接服务</string>
+    <string name="a11y_paused">通话已暂停</string>
+    <string name="a11y_listening">正在聆听</string>
+    <string name="a11y_speaking">知秋正在说话</string>
+    <string name="a11y_hangup">通话已结束</string>
+    <string name="a11y_busy">麦克风：%1$s</string>
+    <string name="a11y_busy_restore">麦克风被其他应用占用，点按恢复</string>
+    <!-- 对话页标题：连接状态收进「●」小点（绿=在线/红=离线），文字只说通话模式。
+         连接/离线的**文字**只由底部状态条说一次，标题不再重复「离线/连接中」。 -->
+    <string name="title_chat">知秋</string>
+    <string name="busy_none">麦克风：关闭</string>
+    <string name="busy_self">麦克风：使用中</string>
+    <string name="busy_other">被占用</string>
+    <string name="busy_other_restore">其它应用占用了麦克风，点此恢复</string>
+    <string name="btn_barge">打断</string>
+    <string name="cd_barge">打断知秋</string>
+
+    <!-- 对话页 -->
+    <!-- 称呼可配（设置→高级→称呼），留空回默认「朋友」（真名不进库，见 android/config.yaml） -->
+    <string name="chat_hello">Hi，%1$s</string>
+    <string name="chat_sub">我是知秋，说话、打字都行，随时在。</string>
+    <string name="chat_disclaimer">内容由 AI 生成，注意核实</string>
+    <string name="input_hint">发消息…</string>
+    <string name="attach_audio">音频文件</string>
+
+    <!-- 页签 -->
+    <string name="nav_chat">对话</string>
+    <string name="nav_sessions">会话</string>
+    <string name="nav_logs">日志</string>
+    <string name="nav_settings">设置</string>
+    <string name="sessions_empty">还没有会话，点右下角新建一个</string>
+    <string name="session_new">新会话</string>
+
+    <!-- 日志页 -->
+    <string name="log_title">日志</string>
+    <string name="log_host">服务地址</string>
+    <string name="log_state_online">服务：已连接</string>
+    <!-- 未连接时的说法必须跟真实配置走：autoConnect 关着还说「自动重连中」就是骗人 -->
+    <string name="log_state_offline_auto">服务：未连接（自动重连中，不用手动点）</string>
+    <string name="log_state_offline">服务：未连接（自动重连已关闭，到设置页点重连）</string>
+    <string name="log_empty">暂无日志。连一次、说一句话，这里就会有记录。</string>
+    <string name="log_copy">复制</string>
+    <string name="log_share">分享</string>
+    <string name="log_clear">清空</string>
+    <string name="log_copied">日志已复制到剪贴板</string>
+    <string name="log_share_title">发送知秋语音日志</string>
+
+    <!-- 设置页 -->
+    <string name="set_section_call">通话</string>
+    <!-- 通话卡内的分段小标题（12sp 灰色）：连接 / 麦克风 / 播放 -->
+    <string name="set_section_connect">连接</string>
+    <string name="set_section_mic">麦克风</string>
+    <string name="set_section_playback">播放</string>
+    <!-- 通话卡内分段标题已是「连接 / 麦克风」，状态行只报状态，不再把标题再说一遍 -->
+    <string name="set_conn_ok">状态：已连接</string>
+    <string name="set_conn_ing">状态：连接中</string>
+    <string name="set_conn_off">状态：未连接</string>
+    <string name="set_busy_none">状态：关闭</string>
+    <string name="set_busy_self">状态：使用中</string>
+    <string name="set_busy_other">状态：被其它应用占用</string>
+    <string name="set_section_diag">状态</string>
+    <string name="crash_title">上次崩溃</string>
+    <string name="crash_copy">复制</string>
+    <string name="crash_clear">清空</string>
+    <string name="crash_copied">已复制到剪贴板</string>
+    <string name="crash_view_title">上次崩了，这是栈</string>
+    <string name="crash_view_hint">发给开发者定位用；看完点「清空并继续」就能正常用了</string>
+    <string name="crash_share">分享</string>
+    <string name="crash_save">存到下载目录</string>
+    <string name="crash_continue">清空并继续</string>
+    <string name="set_advanced">高级设置</string>
+    <string name="set_auto_connect">打开 App 自动连服务</string>
+    <!-- 开关标签不挂解释（fontScale 1.3 下括注会折行/断词），解释统一进下面那行灰色小字 -->
+    <string name="set_auto_mic">自动连麦</string>
+    <string name="set_auto_mic_helper">连上就自动开麦</string>
+    <string name="set_mic_switch">麦克风开关</string>
+    <string name="set_tone">等待时播放提示音</string>
+    <string name="set_low_latency">低延迟播放</string>
+    <string name="set_background_call">后台继续通话</string>
+    <string name="set_background_call_helper">切走 App 后继续收音，需允许后台运行，耗电略增</string>
+    <string name="set_keep_screen">通话中屏幕常亮</string>
+    <string name="set_keep_screen_helper">聊着不黑屏，挂断或离开对话页后恢复系统休眠</string>
+    <string name="set_screen_off_call">熄屏继续通话</string>
+    <string name="set_screen_off_call_helper">按电源键熄屏后仍能说话，不必点亮屏幕</string>
+    <string name="set_audio_channel">音频通道</string>
+    <!-- 三档只改「系统音频模式 + 免提」，播放始终走媒体音量通道 -->
+    <string name="set_audio_channel_helper">只改系统音频模式和免提，播放仍走媒体通道。\n媒体：最响，但外放时没有回声消除，容易自己插话\n通话 + 免提：外放 + 系统回声消除，比媒体档略小声（默认）\n通话：部分机型走听筒，声音可能极小；音量键调的是通话音量\n通话中切换立即生效，不用重开对话</string>
+    <string name="audio_channel_media">媒体（最响，无回声消除）</string>
+    <string name="audio_channel_comm">通话（可能走听筒）</string>
+    <string name="audio_channel_comm_speaker">通话 + 免提（默认）</string>
+    <string name="set_force_aec">强制启用系统回声消除</string>
+    <string name="set_force_aec_helper">默认开。通话档本身已带系统回声消除，这里再显式补建一次；媒体档没有参考信号，会自动跳过</string>
+    <!-- 打断说明：固定挂在「听」槽里（不提供档位下拉；服务端固定按自动档运行） -->
+    <string name="set_barge_hint_keyword">打断：直接说下一句会接管；说「%1$s」也能打断知秋</string>
+    <string name="set_barge_hint_keyword_any">打断：直接说下一句会接管；说「打断」等关键词也能打断知秋</string>
+    <string name="set_low_latency_helper">下行二缓冲 200ms / 400ms，关掉更稳</string>
+    <string name="set_config_info">配置信息</string>
+    <string name="set_copy_config">复制配置</string>
+    <string name="set_config_copied">配置已复制</string>
+    <string name="set_wake_lock">熄屏保持在线</string>
+
+    <string name="btn_connect">连接服务</string>
+    <string name="btn_disconnect">断开</string>
+    <string name="stop_reconnect">停止重连</string>
+    <string name="btn_reconnect">重连</string>
+    <string name="conn_ok">服务：已连接</string>
+    <string name="conn_off">服务：未连接</string>
+    <string name="conn_ing">服务连接中…</string>
+    <string name="conn_retry">重连中（第 %1$d 次）</string>
+    <!-- 输入框 hint 只留字段名（短词）；「留空 = …」这类解释放 helperText
+         （12sp、可折行，不挤输入行）。长 hint 塞单行输入框会 ellipsize
+         （真机 2026-11-07 反馈「字太大、框太高、出现省略号」）。 -->
+    <string name="set_nickname_override">怎么称呼你</string>
+    <string name="set_nickname_helper">留空 = 默认「朋友」</string>
+    <string name="set_host_override">服务地址</string>
+    <string name="set_host_helper">留空 = 用内置地址</string>
+    <string name="set_token_override">Token</string>
+    <string name="set_token_helper">留空 = 用内置 token</string>
+    <string name="btn_new_chat">新建会话</string>
+    <!-- 工具栏动作：图标+文字一起显示，短到一眼看完 -->
+    <string name="action_new_chat">新建</string>
+    <string name="toast_new_chat">已新建对话</string>
+    <string name="toast_new_chat_hangup">已新建对话，上一轮通话已挂断</string>
+
+    <string name="cd_new_chat">新对话</string>
+    <string name="cd_attach">附件</string>
+    <string name="cd_call">接通 / 挂断通话</string>
+    <string name="cd_call_on">通话中，点击挂断</string>
+    <string name="cd_call_off">未通话，点击接通</string>
+    <string name="cd_call_offline">未连接服务，先到设置页点重连</string>
+    <string name="cd_call_connecting">正在连接服务</string>
+    <string name="cd_pick_image">发送图片</string>
+    <string name="cd_pick_audio">发送音频文件</string>
+    <string name="cd_mic">收音开关</string>
+    <string name="cd_send">发送</string>
+    <string name="cd_delete">删除会话</string>
+    <string name="session_delete_title">删除这个会话？</string>
+    <string name="session_delete_body">删除后无法恢复，这条会话里的消息会一起清掉。</string>
+    <string name="action_delete">删除</string>
+    <string name="action_cancel">取消</string>
+    <string name="cd_msg_image">图片消息</string>
+    <string name="msg_video">视频</string>
+    <string name="msg_badge_draft">识别中</string>
+    <string name="msg_badge_interrupted">已打断</string>
+
+    <string name="notify_channel_name">知秋语音服务</string>
+    <string name="notify_title">知秋语音 · %1$s</string>
+    <string name="notify_text">全双工对话进行中，点按回到界面</string>
+    <string name="notify_state_offline">未连接</string>
+    <string name="notify_state_connecting">连接中</string>
+    <string name="notify_state_idle">待机</string>
+    <string name="notify_state_paused">已暂停</string>
+    <string name="notify_state_occupied">被占用</string>
+    <string name="notify_text_offline">服务未连接，点按回到界面重连</string>
+    <string name="notify_text_connecting">正在连接服务…</string>
+    <string name="notify_text_retry">正在重连（第 %1$d 次）…</string>
+    <string name="notify_text_idle">未在通话，点按回到界面开始对话</string>
+    <string name="notify_text_paused">已暂停采集，点按回到界面继续</string>
+    <string name="notify_text_occupied">音频被其他应用占用，已闭麦让路</string>
+    <string name="notif_action_hangup">挂断</string>
+    <string name="notif_action_stop_retry">停止重连</string>
+
+    <string name="toast_need_host">服务还没连上：稍等自动重连，或到「设置」点重连</string>
+    <string name="toast_call_offline">服务未连接：正在重连会自动接上，也可到「设置」手动连接</string>
+    <string name="mic_perm_title">需要麦克风权限</string>
+    <string name="mic_perm_body">通话需要录音权限；没有它仍可发文字和图片，只是听不到你说话。</string>
+    <string name="mic_perm_open">去开启</string>
+    <string name="toast_deleted">已删除</string>
+    <string name="diag_none">服务尚未连接</string>
+    <string name="set_app_version">当前版本 %1$s（versionCode %2$d）</string>
+
+    <!-- 检查更新：源是局域网语音服务的 android/dist -->
+    <string name="set_check_update">检查更新</string>
+    <string name="update_checking">正在检查…</string>
+    <string name="update_none">已是最新版本</string>
+    <string name="update_failed">检查失败：%1$s</string>
+    <string name="update_found_title">发现新版本 %1$s</string>
+    <string name="update_found_msg">安装包 %1$s MB。下载完成后需要你点一下「安装」。</string>
+    <string name="update_now">下载并安装</string>
+    <string name="update_later">稍后</string>
+    <string name="update_downloading">正在下载更新</string>
+    <string name="update_progress">%1$d%%（%2$d / %3$d MB）</string>
+    <string name="update_no_permission">请先允许本应用安装未知来源的应用</string>
+
+    <!-- 三槽（大脑 / 听 / 读）：设置页里各自一张独立卡，卡内 引擎下拉 → 音色/参数 → 灰色 desc -->
+    <string name="set_server_outdated">服务端版本过旧：读不到「听 / 读」的选项，请升级服务端</string>
+    <string name="set_slot_brain">大脑 · 语言模型（LLM）</string>
+    <string name="set_slot_listen">听 · 语音识别（ASR）</string>
+    <string name="set_slot_read">读 · 语音合成（TTS）</string>
+    <string name="slot_panel_provider">引擎</string>
+    <!-- 服务端下发 options: [] 是合法形状（只提供一个固定实现）：块不消失，只出一行说明 -->
+    <string name="slot_no_options">服务端未提供可选项</string>
+    <string name="slot_fixed_note">服务端固定使用 %1$s，没有可选项</string>
+    <string name="chat_offline">离线</string>
+</resources>

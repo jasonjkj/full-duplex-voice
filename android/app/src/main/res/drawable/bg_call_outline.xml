@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  未通话时的圈底：24dp **描边圆圈**（1.5dp 细线，?attr/colorOnSurfaceVariant），
+  与右侧「新建对话」⊕ 同一套线条语言 —— 一个细线圈 + 里面一个 12dp 听筒，观感统一、不突兀。
+  通话中换 bg_call_hangup（同径 24dp 红实心圆），两态只换圈底，不换外径。
+  触控区仍由外层 48dp 框负责；按下波纹走外层 ?attr/actionBarItemBackground。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <stroke
+        android:width="1.5dp"
+        android:color="?attr/colorOnSurfaceVariant" />
+    <solid android:color="@android:color/transparent" />
+</shape>

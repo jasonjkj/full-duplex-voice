@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色主题下提高明度，保证在深底上的对比度 -->
+    <color name="state_ok">#81C784</color>
+    <color name="state_err">#EF5350</color>
+
+    <!-- 状态灯（深色）：浅色那套压深值在深色卡片上掉到 3:1 以下，必须按深底重新取值。
+         深色下两种可能的底色：surface #141218(L=0.0065) 与 surfaceContainerHigh #2B2930(L=0.0231)。
+         2026-11-06 独立审查复核（浅色值直接用到深色 → 实测）：
+           listening    #1B7F37  对 #141218 3.66 / 对 #2B2930 2.83  ✗
+           transcribing #8A6400  对 #141218 3.46 / 对 #2B2930 2.67  ✗
+           idle         #6B7078  对 #141218 3.73 / 对 #2B2930 2.88  ✗
+         深色档取值（要求对两种深底都 ≥3:1，比值格式「对 #141218 / 对 #2B2930」）：
+           transcribing #E8B03C  → 9.48 / 7.32
+         只覆盖这一个：dot_thinking / dot_speaking 在两种深底下都 ≥3:1，不重复定义。
+         浅色档见 values/colors.xml（那套值不动）。
+         2026-11-14 清理死色点：`dot_idle` / `dot_listening` 已删（见排序文档 #22）。 -->
+    <!-- 底部导航选中色（深色）：品牌紫 #6E56CF 压在 #141218 上只有 3.45:1，12sp 标签不达标，
+         改用 M3 primary80(#D0BCFF)，对 #141218 约 10.9:1，仍是同一支紫色的明度延伸。 -->
+    <color name="nav_item_selected">#D0BCFF</color>
+
+    <color name="dot_transcribing">#E8B03C</color>
+</resources>

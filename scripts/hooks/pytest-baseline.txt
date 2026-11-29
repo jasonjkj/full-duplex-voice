@@ -1,0 +1,56 @@
+# pytest 门禁基线（2026-11-05 起只认「实际通过数」，不再认 --collect-only 的收集数）
+#   passed_min  —— 实际通过条数下限：低于它 = 删/跳过测试，拒绝提交
+#   skipped_max —— 显式 skip 上限（默认 0）：skip 等于删测试
+#   xfailed_max —— xfail 上限（默认 0）：xfail 等于把红的说成绿的
+# 实测通过数高于 passed_min 同样拒绝（基线落后 = 白送同量删测试额度），同步本文件后再提交。
+# 真需要删测试/跳过时：显式改这里的数字并写原因，让 diff 可评审。
+# 2026-11-05 TTS 回退/装配修复新增 16 条用例（425 → 441）；
+# 本条 env 去噪提交再 +3 条 → 444（fix-tts 分支树全量实测）。
+# 2026-11-05 四分支合并树（web-artifact-lists / gate-bypass / commit-discipline / halluc-gate）
+# 全量实测 454 passed：**基线 = 合并树实测 = 454**（此前 455 的旧口径已被幻觉黑名单删除覆盖）。
+# 2026-11-06 main@3274bf7 全量实测 472 passed（llm/session 近期 +18 条，基线漏同步）→ 基线 = 472。
+# 2026-11-06 超限/链失效拆分 +3 条（fix/gateway-context-chain 树全量实测 475 passed）。
+# 2026-11-06 store 条件化 +1 条（同树全量实测 476 passed）。
+# 2026-11-06 三槽 provider 菜单（feat-slots 树全量实测 485 passed：覆盖/菜单重写 +9 条）。
+# 2026-11-06 试听端点（同树全量实测 489 passed：/api/preview +4 条）。
+# 2026-11-06 「听」槽真实链路测试（test/asr-slot-switch-real 树全量实测 494 passed：
+#   3 条切换用例 + 2 个探针 provider 触发 providers/ 契约测试参数化 +2）。
+# 2026-11-06 release 包与 debug 包同 versionCode 时优先发 release（update.py +1 条，全量实测 495 passed）。
+# 2026-11-06 三槽菜单收窄（feat/remove-mood-and-follow-default 树全量实测 496 passed）：
+#   删 /api/preview 端点及其 4 条测试（−4），新增描述/分类/分组/打断 off/历史轮数/菜单收窄用例（+5）。
+# 2026-11-06 env 迁 common + 跨域方向守卫（main 工作树全量实测 498 passed：
+#   common/tests/test_domain_direction.py 新增 2 条；env 两条测试随文件迁入 common，条数不变）。
+# 2026-11-06 barge 拆分收口（fix/barge-split-closeout 树全量实测 508 passed：
+#   session/tests/test_barge.py 新增 10 条直连单测；测试后门改走 barge 公开接口，条数不变）。
+# 2026-11-07 设置页 desc/label 展示文案收口（fix/settings-input-typography 树全量实测 510 passed：
+#   gateway/tests/test_wiring_speaker.py 新增 label 纯名称 / desc ≤30 字两条配置断言 +2）。
+# 2026-11-07 设置页打断关键词说明（当前树全量实测 513 passed：
+#   session 侧 ready 下发 barge_keywords + gateway ready 断言 1 条，另有 2 条既存用例计数随树同步）。
+# 2026-11-07 火山 ASR 开启情绪检测 + 分句情绪解析（asr/tests/test_asr.py +12 条；工作树全量实测 534 passed）。
+# 2026-11-07 流式收尾带情绪（finish_stream_with_meta，+8 条；工作树全量实测 542 passed）。
+# 2026-11-07 用户情绪作当轮语气提示（emotion_note 注入 + 透传断言 +2；rebase 合并树全量实测 552 passed）。
+# 2026-11-08 合并 origin/main（二期交互优化）后合并树全量实测 554 passed：远端主线新增 2 条，基线同步。
+# 2026-11-08 空闲挂断（session/core/idle.py + test_session.py +12；同树剔除语音分句改动后实测 566 passed）。
+# 2026-11-08 语音输出兜底与 TTS 残渣清理（test_llm.py +6、test_tts.py +4；工作树全量实测 576 passed）。
+# 2026-11-08 打断组合闸（test_barge_auto.py +10、test_session.py 净 +2；工作树全量实测 588 passed）。
+# 2026-11-08 VAD 事件级 trace 观测（test_vad.py +2；同树全量实测 590 passed）。
+# 2026-11-08 出声期不丢话（命中即接管/未达门槛挂起，test_session.py +7；同树全量实测 597 passed）。
+# 2026-11-08 第三轮评审（附和判据先剥标点，+1）。
+# 2026-11-08 判停双窗（二期-3：test_endpoint_window.py +8、test_endpoint.py +31；同树全量实测 644 passed）。
+# 2026-11-08 二期-4 先暂停后裁决（test_pause_resume.py +7；同树全量实测 651 passed）。
+# 2026-11-08 二期-2 播完还原（test_noise_restore.py +6、test_session.py +2；同树全量实测 659 passed）。
+# 2026-11-12 合并 origin/main（语音链路修复）后合并树全量实测 665 passed：远端主线新增 6 条，基线同步。
+# 2026-11-18 合并远端 main（热词/TTS/台账）后合并树全量实测 772 passed：远端主线新增 107 条，基线同步。
+# 2026-11-27 配置三层化（config.yaml 顶层 + profiles 档位 + config.local.yaml 覆盖层）：
+#   common/tests/test_config_layers.py 新增 8 条契约用例（772 → 780）。
+# 2026-11-27 合并 origin/main（时间分隔条/协议收口/蓝牙自打断）后合并树全量实测 782 passed：
+#   远端主线新增 2 条（gateway/tests/test_ticket.py），基线同步。
+# 2026-11-27 夜 开源适配后对抗性复核（+4，全量实测 786 passed）：
+#   common/tests/test_config_layers.py +2（相对路径覆盖层生效 / 压档位键点名告警）；
+#   tts/tests/test_tts.py +2（备用环缺密钥跳过不拖死整机 / 现役环仍 fail-closed）。
+# 2026-11-27 夜 兜底环计费提示（+2，全量实测 788 passed）：
+#   tts/tests/test_tts.py +2（落兜底环留一行日志 / 现役环成功不刷）。
+passed_min=788
+
+skipped_max=0
+xfailed_max=0

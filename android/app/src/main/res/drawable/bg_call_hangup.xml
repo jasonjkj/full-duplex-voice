@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通话中的「挂断」面：24dp 红色实心圆，按「新建」⊕ 的墨迹口径（实测 23.3×24dp）取径，不再比它大一圈。
+  触控区仍由外层 48dp 框负责，不靠放大这个圆来扩触控。
+  用 ripple 包 oval，波纹也被裁成圆形（不出现方形水波）。
+-->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?attr/colorControlHighlight">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="?attr/colorError" />
+        </shape>
+    </item>
+</ripple>

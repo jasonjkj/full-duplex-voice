@@ -1,0 +1,13 @@
+# 预制词表：项目 / 工具 / 产品专名（一行一词）
+# 改这里不用动 config，也不用重启（开流时按 mtime 重载）。
+# 词表预算共用 100 tokens，手填词（config.context_bias.hotwords）排在前面。
+Gateway
+知秋
+Trae
+豆包
+火山
+方舟
+SenseVoice
+faster-whisper
+call-zhiqiu
+飞书

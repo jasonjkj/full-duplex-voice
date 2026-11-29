@@ -1,0 +1,32 @@
+# 文本统一 LF，避免双机（Windows/WSL）切换时整仓 CRLF 噪音
+* text=auto eol=lf
+
+# Windows 批处理必须 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制，不做行尾转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.onnx binary
+*.bin binary
+*.pt binary
+*.mp3 binary
+*.wav binary
+*.pcm binary
+*.mp4 binary
+*.webm binary
+*.zip binary
+*.apk binary
+*.jar binary
+*.keystore binary
+*.so binary
+*.whl binary
+*.pdf binary
+*.ttf binary
+*.woff binary
+*.woff2 binary

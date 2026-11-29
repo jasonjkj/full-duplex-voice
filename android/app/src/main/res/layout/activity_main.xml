@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  外壳：顶部工具栏（标题随页签变）+ 中间三页容器 + 底部三页签导航。
+  形态/圆角/波纹/深色模式全部交给 Material3，**不手写 shape 与色值去模仿它**。
+
+  三页各自用 <include> 引入同一份 binding：既让布局文件保持可读写，
+  也避免一个文件里堆四屏控件（上一个版本就是这么变成调试面板的）。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/colorSurface"
+    android:orientation="vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize"
+        app:navigationIconTint="?attr/colorOnSurface"
+        app:title="@string/app_name"
+        app:titleCentered="true"
+        app:menu="@menu/toolbar_main"
+        app:titleTextAppearance="@style/TextAppearance.Zhiqiu.Toolbar" />
+        <!-- 工具栏只放「新建对话」：对话页右上角随手就能开新会话，不用绕去会话记录页 -->
+
+    <!-- 状态条只在对话页显示（会话页、日志页、设置页由代码收起）。
+         左 = 轮次状态：聆听中 / 转写中 / 思考中 / 说话中（未连接时显示「服务：未连接」）。
+         右 = 麦克风状态（小面板）：绿=本 App 在用；红=被其它 App 占用（已闭麦让路）；灰=关着。 -->
+    <LinearLayout
+        android:id="@+id/llStatusStrip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="5dp">
+
+        <!-- 麦克风状态：话筒图标 + 颜色（绿=本 App 在用；红=被其它 App 占用；灰=关着）。
+             常态只是一个 16dp 图标，被占用时整块可点恢复开麦，命中区由代码撑到 48dp。 -->
+        <LinearLayout
+            android:id="@+id/llBusy"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/ivMic"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:contentDescription="@string/busy_none"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_mic" />
+        </LinearLayout>
+
+        <!-- 三段进度：听到 › 在想 › 在说。当前段满亮度，其余压暗（要能看出前后关系）。 -->
+        <LinearLayout
+            android:id="@+id/llStages"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvStageHeard"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/stage_heard"
+                android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="4dp"
+                android:text="›"
+                android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+                android:textColor="?attr/colorOutline" />
+
+            <TextView
+                android:id="@+id/tvStageThought"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/stage_thinking"
+                android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="4dp"
+                android:text="›"
+                android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+                android:textColor="?attr/colorOutline" />
+
+            <TextView
+                android:id="@+id/tvStageSpoken"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/stage_speaking"
+                android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvStatusState"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:accessibilityLiveRegion="none"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+
+        <!-- 大脑（引擎）简称：与状态同行靠右，超长省略。
+             只在「听/大脑」偏离服务端默认或离线时出现，全默认时隐藏。 -->
+        <TextView
+            android:id="@+id/tvSlotStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:maxWidth="96dp"
+            android:textAppearance="@style/TextAppearance.Material3.LabelSmall"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!--
+      读屏播报专用：1dp 的隐藏 announcer，只在「离线/连接中/聆听/说话/暂停/挂断」
+      这类粗粒度变化时改文字，触发 polite 播报。状态条本体仍是 liveRegion=none，
+      否则「思考中 · N 秒」会每秒念一遍。
+    -->
+    <TextView
+        android:id="@+id/tvA11y"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:accessibilityLiveRegion="polite"
+        android:importantForAccessibility="yes"
+        android:text="" />
+
+    <!-- 「思考中」的加载条：一条彩色横线从左往右扫，只在思考时出现，别的状态收起 -->
+    <FrameLayout
+        android:id="@+id/flThinking"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:background="?attr/colorSurfaceContainerLow"
+        android:visibility="gone">
+
+        <View
+            android:id="@+id/vThinkingBar"
+            android:layout_width="96dp"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_thinking_bar" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <include
+            android:id="@+id/pageChat"
+            layout="@layout/page_chat" />
+
+        <include
+            android:id="@+id/pageSessions"
+            layout="@layout/page_sessions"
+            android:visibility="gone" />
+
+        <include
+            android:id="@+id/pageLogs"
+            layout="@layout/page_logs"
+            android:visibility="gone" />
+
+        <include
+            android:id="@+id/pageSettings"
+            layout="@layout/page_settings"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <com.google.android.material.divider.MaterialDivider
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
+    <!-- 底部四页签：选中反馈 = 图标/文字变色（@color/nav_item_tint）+ M3 active indicator 胶囊。
+         2026-11-08 修：此前 itemIconTint / itemTextColor 都写成单一 ?attr/colorOnSurface，
+         把状态色选择器整条盖掉（选中与未选中同色），四个页签里只有实心的对话图标显得「一直选中」。
+         M3 缺省的选中色 colorOnSecondaryContainer 近黑、仍看不出选中，故换成品牌紫：
+         浅色 #6E56CF / 深色 #D0BCFF，未选中统一 colorOnSurfaceVariant。
+         elevation 归零：避免 elevation overlay 用品牌紫给导航底染上一层淡紫
+         （#FEF7FF → #F2E9FB），既让选中紫压到 5.12:1，也和本仓「分层靠容器色不靠阴影」一致。 -->
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/navBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/colorSurface"
+        app:elevation="0dp"
+        app:itemBackground="@drawable/nav_item_background"
+        app:itemIconTint="@color/nav_item_tint"
+        app:itemTextColor="@color/nav_item_tint"
+        app:labelVisibilityMode="labeled"
+        app:menu="@menu/bottom_nav" />
+
+</LinearLayout>

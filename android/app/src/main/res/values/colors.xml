@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只保留**语义色**：链路状态灯、对话双方区分。
+  布局背景 / 文字 / 描边一律走 Material3 主题角色（?attr/colorSurface 等），
+  这里不重复定义 —— 重复定义是此前界面风格不一致的根源。
+-->
+<resources>
+    <color name="brand">#6E56CF</color>
+
+    <!-- 状态灯：语义色，「链路当前在干什么」。
+         压在浅色底上，必须对**两种**底色都 ≥3:1（WCAG 非文本对比度；点虽小但承担状态语义）。
+         底色取 M3 浅色主题的 surface(#FEF7FF) 与 surfaceContainerHigh(#ECE6F0)（卡片底）。
+         2026-11-06 独立审查实测（旧值 → 新值，格式「对 #FEF7FF / 对 #ECE6F0」）：
+           transcribing   #E3A008 2.15 / 1.84  →  #8A6400 5.11 / 4.39
+         复算：L(#FEF7FF)=0.9481，L(#ECE6F0)=0.8072，比值=(L亮+0.05)/(L暗+0.05)。
+         2026-11-14 清理死色点：`dot_idle`（仅被零引用的 bg_state_dot.xml 使用）、
+         `dot_listening`（全仓零引用，聆听态实际用 state_ok）已删；见排序文档 #22。 -->
+    <color name="dot_transcribing">#8A6400</color>
+    <color name="dot_thinking">#8B5CF6</color>
+    <color name="dot_speaking">#4A6CF7</color>
+
+    <!-- 状态语义色：按主题提供成对值，深色下由 values-night 覆盖 -->
+    <color name="state_ok">#2E7D32</color>
+    <color name="state_err">#C62828</color>
+
+    <!-- 对话双方 -->
+    <color name="speaker_user">#6E56CF</color>
+
+    <!-- 底部导航选中色：必须与未选中的 colorOnSurfaceVariant(#49454F) 有色相差。
+         M3 缺省的 colorOnSecondaryContainer(#1D192B) 跟正文近黑，选中项看不出来。
+         品牌紫压在导航底 #FEF7FF 上 5.12:1（12sp 标签达标）。深色档见 values-night/colors.xml。 -->
+    <color name="nav_item_selected">@color/brand</color>
+</resources>

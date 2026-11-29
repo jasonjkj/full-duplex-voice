@@ -1,0 +1,114 @@
+# WS 协议 v1 唯一真源（机器可读）
+#
+# 定位：事件名 / C→S 消息名 / hello 字段集 / 二进制帧头 / 关键常量 / 平台能力声明。
+# 校验：scripts/ops/protocol-check.py（9 条静态断言，退出码 0=通过），已挂 scripts/hooks/pre-commit。
+#
+# 纪律：
+#  - 这里只写「契约」，不写散文解释；散文在 docs/2026-10-31-全双工语音服务-架构设计.md §五。
+#  - 改协议先改这里，再改两端代码；protocol-check 会指出哪一端没跟上。
+#  - platforms 是**声明**，不是事实源：它只让检查器发现「声明说支持、代码里找不到」。
+version: 1
+
+# 鉴权传输：**只认 Authorization: Bearer 与一次性 ticket**。
+#   - Android 可直接带 Bearer 建链。
+#   - 浏览器 WS 不能设自定义头，故先 POST /api/ws-ticket 换一次性 ticket，再带 ?ticket= 建链。
+#   - `?token=` 已封禁（2026-11-05 安全审查 P1-1）：查询串会进访问日志/浏览器历史/Referer。
+#   - token 为空（回环默认档）**仍然要票**：空 token ≠ 免鉴权。
+auth:
+  transports: [bearer, ticket]
+  forbidden_in_url: true          # BRD#L90 的机器化：长期 token 不得出现在 URL
+  ticket:
+    endpoint: /api/ws-ticket
+    method: POST
+    query_param: ticket
+    ttl_s: 30
+    single_use: true
+    max_tickets: 64               # 票据池硬上限，超限拒绝签发（429）
+  # 浏览器建链的 Origin 必须与 Host 同源；配置后只认白名单（空 = 同 host 即放行）
+  allowed_origins: []
+
+# C→S 控制消息（命名对齐 Realtime：`名词.动词` 分层；传输层心跳 ping/pong 保持短名）
+c2s:
+  session.hello:
+    required: [type, client, protocol]
+    optional: [accept_audio, session_id, history, overrides]
+  input.barge_in: {}
+  output.playback_done:
+    required: [gen]
+  ping:
+    required: [ts]
+  session.reset: {}
+  input.text:
+    capability: text
+  input.flush:
+    capability: flush
+
+# S→C JSON 事件
+s2c:
+  events: [session.ready, session.warming, session.state, input.transcript,
+           response.text.delta, response.interrupt, response.text.done,
+           response.audio.done, response.audio.sentence, response.media.abort,
+           response.audio.pause, response.audio.resume, error, pong]
+  # response.media.abort = 服务端撤回在途媒体分片（打断取消 / 分片中途失败），客户端丢掉 gen:seq 拼装桶。
+  # 语义只按组作废（gen+seq 定位一组），**没有「全部中止」**；两端都组装分片，故为两端共有事件
+  # （2026-11-06 从 events_web_only 放开到 Android）。
+  # response.audio.sentence = 逐句字幕：本句第一帧下发同一刻给出句序与原文，客户端按它高亮「正在念哪一句」。
+  # response.audio.pause / resume = 二期-4「先暂停后裁决」：出声期听到人声先暂停播放（缓冲保留），
+  # 500ms 内裁决为误判则 resume 接着播，成立则下发 response.interrupt（客户端丢弃缓冲）。
+  # response.interrupt.retain_ms（2026-11-14，可选，缺省 0）：>0 = 误打断续播 —— 客户端暂停并
+  # **保留**未播队列最多这么久；服务端静默 2s 未等到新语音会下发 resume 接着播，新世代音频到达
+  # 或保留期到期则丢弃队列。=0/缺省时行为与改造前完全一致（丢弃队列）。
+  event_fields:
+    # state.session_id 只在服务端 reset 换代时带（`send_state(..., session_id=…)`）：
+    # 客户端按会话采纳并持久化，供下一次自动重连的 hello 带回；不带 = 沿用本地键，不得清空。
+    session.state: [v, session_id]
+    response.interrupt: [gen, seq, source, retain_ms]
+    response.media.abort: [gen, seq, reason]
+    response.audio.sentence: [gen, i, text]
+    response.audio.pause: [gen, seq]
+    response.audio.resume: [gen, seq]
+  unknown: drop                   # 未知 type 一律丢弃，不得崩
+
+# 下行二进制帧（4B 大端 header_len + JSON 头 + payload）
+binary:
+  header: [type, gen, seq, sentence, mime, last, part, name]
+  last_default: true              # last 缺省 = 本句最后一帧（老服务端/整句路径）
+
+# 静态检查查不了、但必须写明的时序契约（由两端纯函数测试钉住）
+invariants:
+  - first_frame_is_hello
+  - gen_monotonic_per_connection
+  - gen_resets_on_new_connection
+  - playback_done_requires_turn_final_and_drained_queue
+  - seq_is_connection_ticket_not_ordering_key
+
+# 两端必须逐字一致的常量（protocol-check #3 比对数值）
+# 同步口径见 docs/protocol/README.md「常量同步」：多副本、无单一更新入口，改完必须跑 protocol-check。
+constants:
+  TARGET_RATE: 16000
+  FRAME_SAMPLES: 320
+  BARGE_NEED_FRAMES: 3
+  BARGE_RMS_FALLBACK: 0.02
+  PING_INTERVAL_MS: 20000
+  WS_CLOSE_UNAUTHORIZED: 4401
+  PLAYBACK_DONE_DEBOUNCE_MS: 100
+
+# 平台能力声明（protocol-check #6：声明 true 但源码找不到符号 → 报错）
+platforms:
+  android:
+    text: true
+    session_restore: true
+    overrides: true
+    flush: true
+  web:
+    text: false
+    session_restore: true
+    overrides: false
+    flush: false
+
+# 检查器白名单（**不是协议内容**）：Web 源码里合法但不属于 c2s 消息的 `type: "<字面量>"`。
+# protocol-check #2 对 web 做「对象字面量全量扫」，命中表外的字面量就报红；
+# 只允许把「确定不是协议消息」的东西登记在这里，禁止拿它压掉真的契约外事件。
+lints:
+  web_non_protocol_type_literals:
+    - application/javascript    # Blob 的 MIME（voice.ts 里 AudioWorklet 模块）

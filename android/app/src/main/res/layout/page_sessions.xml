@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 会话页：列表 + 空态 + FAB 新建。点条目=切过去继续聊（上下文随 hello 注入），删除在条目内。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvSessions"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="88dp" />
+
+    <TextView
+        android:id="@+id/tvSessionsEmpty"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:text="@string/sessions_empty"
+        android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
+        android:textColor="?attr/colorOnSurfaceVariant"
+        android:visibility="gone" />
+
+    <!-- 带文字：只放一个笔形图标用户认不出它干什么（2026-11-01 反馈）；
+         图标与顶部「新建对话」统一用气泡+加号。
+         ExtendedFloatingActionButton 继承 MaterialButton，图标只认 app:icon；
+         写 android:src 会被静默忽略（图标不出、无任何报错），所以这里由
+         SessionsLayoutTest 钉死「不许出现 android:src」。
+         iconTint 必须配 colorOnPrimaryContainer：容器是 ?attr/colorPrimaryContainer（浅 #EADDFF），
+         白 on 它只有 1.29:1，图标会隐形（文字色本来就取 onContainer，只有图标被 tint 改白了）。 -->
+    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+        android:id="@+id/fabNewSession"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="20dp"
+        android:contentDescription="@string/cd_new_chat"
+        android:text="@string/btn_new_chat"
+        app:icon="@drawable/ic_chat_add"
+        app:iconPadding="8dp"
+        app:iconSize="20dp"
+        app:iconTint="?attr/colorOnPrimaryContainer" />
+</FrameLayout>

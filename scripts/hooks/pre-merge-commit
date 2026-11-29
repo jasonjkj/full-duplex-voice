@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# 合并提交门禁入口：`git merge` 只调 `pre-merge-commit`，**不会**调 `pre-commit`
+# （见 git-merge(1)：「pre-merge-commit 若不存在，git 不会回落到 pre-commit」）。
+# 不装这个文件 → merge 提交的 tree 永远没有 gate-pass 凭证，pre-push 只能 WARN 放行，
+# 事后靠人记性跑 `GATE_FORCE_FULL=1` 补签（2026-11-06 实测：分歧合并 tree 无凭证）。
+#
+# 实现上刻意**不复制**门禁逻辑：只把调用委派给同一份 `scripts/hooks/pre-commit`，
+# 避免两套规则漂移（合并时的 index 就是合并结果，`git write-tree` 的 tree 也就是 merge 提交的 tree）。
+set -u
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+PRE_COMMIT="$ROOT/scripts/hooks/pre-commit"
+if [ ! -f "$PRE_COMMIT" ]; then
+  # 与 pre-commit 的 fail-closed 口径一致：文件缺失时不能静默放行（否则合并提交照旧无凭证）。
+  printf '✗ pre-merge-commit 找不到 %s（门禁脚本不完整，拒绝本次合并）\n' "$PRE_COMMIT" >&2
+  printf '  修复：git checkout main -- scripts/hooks/ 后重试（或 SKIP_HOOK=1 git merge 并写原因）\n' >&2
+  exit 1
+fi
+exec bash "$PRE_COMMIT"

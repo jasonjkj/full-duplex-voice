@@ -1,0 +1,380 @@
+# 豆包全双工语音服务 — 装配中心（配置即注册表）
+#
+# 配置全景（2026-11-27 起：**一份文件 + 两层覆盖**，不再有第二份全量 yaml）：
+#   本文件顶层          B 档默认值 + 全部 provider 定义（唯一真源，任何档都共用这份表）
+#   profiles.a          A 档覆盖：本地 ASR + ark + edge，端口 8321
+#   profiles.fake       fake 档覆盖：三个 provider 全 mock（离线调试），端口 8321
+#   config.local.yaml   本机手动覆盖（**不入库**，示例见 config.local.yaml.example）
+#   .local/*.env        密钥与机器私有变量（不入库，${VAR} 的取值来源）
+#
+# 优先级（低 → 高）：本文件顶层 → profiles.<档位> → config.local.yaml
+# 选档（优先级从高到低）：`--profile <name>` > 环境变量 DOUBAO_PROFILE > 不选（用顶层默认值）
+# 两层覆盖都只写「要改的项」，启动期深合并；合并后 profiles 节点被摘除，下游看不到它。
+# config.local.yaml 只在用默认路径时叠加——显式 `--config <别的文件>`（e2e/测试）不受影响。
+#
+# 纪律：密钥一律 ${ENV} 插值（别把明文口令写进任何 yaml）；改前备份、改后 yaml.safe_load
+#       校验、重启生效。
+# 插值语法：${VAR}（缺失即 fail-closed）/ ${VAR:-默认值}。
+
+service:
+  name: doubao-voice
+  bind: 127.0.0.1            # 改非回环地址时 token 强制非空（fail-closed）
+  port: 8320
+  token: ${DOUBAO_VOICE_TOKEN:-}     # 回环可空；非回环为空 → 拒绝启动
+  home: ~/.doubao/voice              # 运行态根（logs/cache/sessions，gitignored）
+
+gateway:
+  static_dir: app/static
+  heartbeat_s: 25
+  max_msg_bytes: 4194304
+  protocol_version: 1
+
+audio:
+  in:  {format: pcm16, sample_rate: 16000, channels: 1, frame_ms: 20}
+  out: {format: mp3}                 # 一期唯一；pcm16 为协商预留（hello.accept_audio）
+      # 服务器侧 mp3→pcm 直通（2026-11-02 P1 根治）：缺省 true。
+      # 免费档（edge/voice-clone）只能产 mp3，转成 pcm 让客户端走采样级无缝拼接，
+      # 消除逐句独立解码的 encoder delay/padding 卡顿。改 false = 回老 mp3 下发。
+  #  transcode_mp3_to_pcm: true
+
+vad:
+  provider: energy
+  providers:
+    energy:
+      frame_ms: 20
+      preroll_ms: 300          # 预卷，防切掉句首
+      min_speech_ms: 240       # 连续有声 240ms 才判 start（短促噪声 burst 不再起句）
+      guard_min_speech_ms: 350 # AI 说话期：持续有声 350ms 才认（500 太严，真人说「打断」
+                               # 才 0.5s 会被吞；误伤由关键词闸兜底——咳嗽识别不出「打断」）
+      silence_ms: 800          # 静音判 end。450 落在中文换气区间（句内 0.33s / 句末 0.49s），
+                               # 会把「喘口气想补一句」误判成说完；800 与火山/阿里 ASR 的
+                               # 默认真源一致（end_window_size / max_sentence_silence = 800）。
+                               # 流式 ASR 已实时上屏，放大不再造成「文本滞后一句」。
+                               # 决策见 docs/2026-11-08-判停口径-决策记录.md
+      endpoint_min_ms: 500     # 判停双窗下限（二期-3）：流式有文本时，静音满 500ms 就问
+                               # 「说完了没」（句末标点/语气词/单字应答 → 立即收句）
+      endpoint_max_ms: 3000    # 判停双窗上限：判据一直说「没说完」也 3s 兜底收句，永不卡死
+                               # （业界 LiveKit 默认 min 0.5s / max 3.0s）
+                               # 两者只在「空闲听 + 流式 ASR」生效；AI 出声/思考期仍走 silence_ms
+      max_utterance_s: 12        # 正常口语句极少超 10s；超长段几乎必是噪声，越短幻觉越少
+      thr_idle: 0.0035         # 2026-11-09 下调（实测日志 .local/logs/voice-8320.log）：
+                               # 手机麦安静底噪只有 0~0.0023，小声说话 0.0034~0.0069；
+                               # 旧的 0.007 会把轻声整句当噪声吞掉，人必须提高音量才被听见
+      thr_barge_guard: 0.008   # AI 说话期抬高阈值（防外放自激误打断）。
+                               # 若发现 AI 被自己外放误打断 → 调回 0.010
+      noise_ema: {up: 0.02, down: 0.98, cap: 0.05}
+    silero:
+      enabled: false           # 预留位
+
+asr:
+  provider: volc-plan-asr        # 2026-10-31 实测切档：云端大模型识别，准确率高于本地 whisper
+                                 # 回退 A 档 = 改回 faster-whisper（本地零成本，1s 级）
+  warmup_on_boot: true
+  context_bias:                # P1 受控上下文偏置（台账 §八 病 4）：initial_prompt 喂最近历史
+    enabled: true
+    max_msgs: 4                # 最近 4 条消息（user+assistant）
+    max_chars: 200             # 截尾 200 字，防挤占 decoder 上下文
+    context_max_chars: 100     # 火山 corpus.context 预算（双向流式上限 100 tokens，按字保守压）
+    words_enabled: true        # 热词表子开关（关掉 = 两条链都不带专名，但历史偏置仍生效）
+    word_dir: asr/hotwords     # 预制词表目录（插 .txt 即生效，改词不用重启）
+    hotwords: []               # 手填词（优先级最高）。预制词放 asr/hotwords/*.txt，别塞这里
+  providers:
+    faster-whisper:
+      label: Whisper
+      tier: local
+      desc: 自建服务，准确优先，离线不联网，出字偏慢。
+      model: small
+      device: cpu
+      compute_type: int8
+      hf_endpoint: https://hf-mirror.com   # 下载模型的镜像端点（直连 huggingface 常被挡）
+      local_files_only: true              # 模型已预下载到 HF 缓存；离线加载，免联网校验
+      language: zh
+      beam_size: 1             # N100 实测：beam5 RTF 2.48 → beam1 1.82（同一句 4.2s 音频 10.41s→7.66s）
+      vad_filter: true
+      no_speech_threshold: 0.6
+      executor: thread                     # thread|process(预留)|remote(预留)
+      min_audio_s: 0.2
+      min_chars: 1
+      min_avg_logprob: -0.65   # 置信度闸：低于此值判幻觉丢弃。实测：真人语音 -0.28~-0.49，
+                               # 噪声幻觉 -0.59/-0.80 → -0.65 能拦住脏句且留 0.16 真话余量
+    sensevoice:                  # A 档（免费）现役：SenseVoiceSmall int8，N100 实测 RTF 0.17
+                                 # （whisper small 是 2.48，一句 4s 话要等 7-10s → 免费档不可用）
+      label: SenseVoice
+      tier: local
+      desc: 自建服务，出字最快，离线不联网。
+      model: .local/models/sense-voice/model.int8.onnx
+      tokens: .local/models/sense-voice/tokens.txt
+      num_threads: 4             # N100 只有 4 核，给满；并发靠 provider 内锁串行
+      use_itn: true              # 逆文本正则化：数字/标点
+      language: zh
+      min_audio_s: 0.2
+      min_chars: 1
+      # SenseVoice 无置信度输出 → 置信度闸自动关闭
+    volc-plan-asr:               # B 档（火山 Agent Plan 流式识别）
+      label: 火山流式识别
+      tier: paid
+      desc: 边说边出字，标点最准，按套餐计费。
+      enabled: true
+      stream: auto                  # 流式策略三档（框架自动裁决，见 common/stream_policy.py）
+                                    #   auto（缺省/推荐）= 有流式能力就用，没有就安静降级整句
+                                    #   on                = 强制流式（provider 没实现会告警并降级）
+                                    #   off               = 强制整句（应急退回，如云端流式抖动）
+                                    # 老写法 true/false 仍有效，分别等价 on/off
+      endpoint: wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream
+      stream_endpoint: wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async
+      api_key: ${ARK_AGENTPLAN_API_KEY:-}    # 与方舟 LLM 同属 Agent Plan 套餐，单一真源
+      resource_id: volc.seedasr.sauc.duration   # 豆包流式语音识别 2.0
+      language: zh-CN
+      model_name: bigmodel
+      timeout_s: 20
+      min_audio_s: 0.2
+      min_chars: 1
+    fake:
+      text: 测试识别           # e2e 专用
+
+llm:
+  provider: openai          # 人格/工具由 Gateway 侧接管；代价是首字实测 19~30s（网关侧慢，本服务不兜底）
+  history_turns: 20            # ring 长度（消息条数，全局缺省）
+  history_choices: [4, 10, 20] # 「大脑」面板里可选的上下文轮数（provider 声明 history_turns 才出现）
+  persona:
+    inject: auto            # auto=按档位裁决：server 档不注入，其余档位注入 profile
+    profile: doubao-local   # 人设正文唯一真源：llm/persona/doubao-local.md
+  providers:
+    ark:
+      label: 火山豆包
+      tier: paid
+      desc: 响应最快，有记忆，按套餐额度计费。
+      history_turns: 20        # 声明了这个键 → 「大脑」面板出现「记住最近多少条消息」
+      type: openai_chat_sse
+      api: chat
+      base_url: https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions
+      api_key: ${ARK_AGENTPLAN_API_KEY:-}
+      model: doubao-seed-2.0-mini
+      temperature: 0.6
+      thinking: disabled        # 语音场景关思考：省掉思考期首字延迟（删此行=恢复思考模式）
+      timeout_s: 60
+    openai:                    # 公开版默认档：任意 OpenAI 兼容端点（chat 无状态）
+      label: OpenAI 兼容
+      tier: free
+      desc: 任意 OpenAI 兼容端点，需自填 key。
+      type: openai_chat_sse
+      api: chat
+      base_url: ${LLM_BASE_URL:-https://api.openai.com/v1/chat/completions}
+      api_key: ${LLM_API_KEY:-}
+      model: ${LLM_MODEL:-gpt-4o-mini}
+      temperature: 0.6
+      timeout_s: 60
+    fake:
+      reply: 收到，这是测试回复。 # e2e 专用
+
+tts:
+  provider: edge-direct      # 2026-11-07 主人拍板：默认走免费 Edge（不是所有使用者都能付费火山）
+                             # 兜底链按声明序接 volc-plan-tts → mimo_tts（超时/失败逐环下落）
+  concurrency: 1               # 串行合成：避免多句齐发抢带宽（Edge 走公网，串行更稳）
+  lookahead: 1                 # 预取下一句（播第 N 句时合成第 N+1 句）
+  sentence:                    # 分句器（喂 TTS 的粒度）
+    delimiters: "。！？!?；;…\n"
+    min_chars: 3
+    hard_wrap_chars: 26        # 超长句在逗号处强切
+    comma: "，,"
+  emotion:                       # 语气插槽（2026-10-31 落地，第二个「能力×策略」维度）
+                                 # 兼容底线：**删掉整段或 enabled: off = 与改造前行为完全一致**
+                                 # 裁决在 common/emotion_policy.py；每 lane 一份映射，换 lane 不坏
+    enabled: auto                # auto（缺省）=有能力就用 / on=强制（没能力告警）/ off=平念
+    base_mood: tender            # P4 知秋主调（中立名，沿用 voice-clone hormone_id 命名）
+    sources:                     # 优先级覆盖链：上层有值就用上层，**不加权、不混合**
+      explicit_tag: false        # P1 LLM 顺手吐的 [playful]（要放开 system_prompt 括号禁令才有效，S3）
+      context: true              # P2 语境规则（下表）
+      base: true                 # P4 基调兜底
+    rules:                       # P2 规则表：首个命中即用；清空 = 该层直接下落
+      - {match: "哈哈|嘿嘿|嘻嘻", mood: playful}
+      - {match: "[？?]\\s*$", mood: tender}
+      - {match: "^.{40,}$", mood: deep}     # 长句放缓
+    aliases: {开心: playful, 俏皮: playful, 温柔: tender, 撒娇: tender, 生气: fierce}
+    maps:                        # 中立 mood → 各家术语，**每 lane 一份**（不是全局一份）
+      volc-plan-tts:             # S4 已真机校对（2026-11-01）：落脚点是 additions.context_texts，
+                                 # 所以这里填**中文语音指令**而不是枚举值。
+                                 # 实测 baseline 3.01s → 带指令 3.19s（+6.2%），字段确实被消费。
+        tender:  用温柔宠溺的语气说话
+        playful: 用俏皮轻快的语气说话
+        fierce:  用带着责备和不满的语气说话
+        deep:    用低沉缓慢的语气说话
+      edge-direct:               # edge_tts 只认 rate/pitch/volume，别的键会被白名单丢弃
+        tender:  {rate: "+0%",  pitch: "+5Hz"}
+        playful: {rate: "+20%", pitch: "+15Hz"}
+        fierce:  {rate: "+15%", pitch: "+8Hz"}
+        deep:    {rate: "-10%", pitch: "-10Hz"}
+  providers:
+    edge-direct:
+      label: Edge 晓晓
+      tier: free
+      desc: 免费，首音较快，可选多个音色，断网不可用。
+      type: edge_tts           # 独立兜底，防 voice-clone 包级故障
+      voice: zh-CN-XiaoxiaoNeural
+      speaker_labels:          # 音色显示名（菜单下发；客户端不存 provider/音色文案表）
+        zh-CN-XiaoxiaoNeural: 晓晓 · 女声（默认）
+        zh-CN-YunxiNeural: 云希 · 男声
+        zh-CN-YunyangNeural: 云扬 · 男声 · 新闻
+        zh-CN-XiaoyiNeural: 晓伊 · 女声 · 活泼
+      speakers:                # 键 = Azure 神经音色全名（edge_tts 直接吃）；值 = 同一个 voice 名
+                               # 2026-11-06 用 edge_tts.list_voices() + 四音色各合成一句「你好」实测存在
+        zh-CN-XiaoxiaoNeural: zh-CN-XiaoxiaoNeural
+        zh-CN-YunxiNeural: zh-CN-YunxiNeural
+        zh-CN-YunyangNeural: zh-CN-YunyangNeural
+        zh-CN-XiaoyiNeural: zh-CN-XiaoyiNeural
+      timeout_s: 15
+    volc-plan-tts:               # B 档（火山 Agent Plan 语音合成 seed-tts-2.0）
+      label: 火山 seed-tts
+      tier: paid
+      desc: 边合成边播，首音快，音色最自然，按套餐计费。
+      enabled: true
+      type: volc_plan_tts
+      stream: auto                  # 流式策略（同 asr 段说明）：auto=支持就用 / on=强制 / off=强制整句
+                                    # A 档（edge-direct / voice-clone）本身无流式能力，auto 下自动整句
+      stream_endpoint: wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream
+      endpoint: https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional
+      api_key: ${ARK_AGENTPLAN_API_KEY:-}    # 与方舟 LLM 同属 Agent Plan 套餐，单一真源
+      resource_id: seed-tts-2.0            # 豆包语音合成模型 2.0
+      # 默认音色（2026-11-01 主人口径切客服女声）；按连接可选的音色表见下方 speakers
+      speaker: ${VOLC_PLAN_TTS_SPEAKER:-zh_female_kefunvsheng_uranus_bigtts}
+      format: pcm                   # 产出格式：pcm（原始 s16le 采样）/ mp3 / wav
+                                    # 2026-10-31 拍板走 pcm（详见 docs/pitfalls.md）：
+                                    # mp3 分片被播放器逐片 decodeAudioData → 每片一次
+                                    # 解码器重置 → 边界波形跳变出 click，且每片自带
+                                    # padding 静音 → 听感「一字一卡 + 一字一个杂音」。
+                                    # pcm 无帧结构、无编码器状态，分片采样级直接拼接，
+                                    # 边界零伪影。代价：带宽 5.9×（48KB/s @24k，内网无感）；
+                                    # 实测首片延迟反而快 0.21s（0.94s vs 1.15s）。
+                                    # 改回 mp3 只需改这一行（前端两条播放路径都还在）。
+      sample_rate: 24000            # pcm 时同时决定 mime 里的 rate= 参数
+      speech_rate: 0
+      loudness_rate: 0              # 音量 [-50,100]；0 = 不发该字段（请求体与改造前一致）
+      post_process:                 # 后处理（请求体 additions.post_process）
+        pitch: 0                    # 音调 [-12,12]；本链路没有 pitch_rate，音调只能走这里；0 = 不发
+      additions:                    # 请求体 additions（与 post_process / context_texts 合并写入同一对象）
+        disable_markdown_filter: true
+        max_length_to_filter_parenthesis: 0   # 关掉火山自带的括号过滤（2026-11-16 拍板）：
+                                    # 括号念不念**只由我们 clean 决定**（tts/core/clean.py）。
+                                    # 火山默认会静默吞掉 ≤100 字的括号内容，会把我们故意保留的
+                                    # 正文括号（`明天（周一）见`）一起吃掉，还造成 A/B 档听感不一致。
+      # 跨句段落 id（additions.section_id）**不在这里配**：由服务端按轮自动带
+      # （同一轮所有句子共用 utt），官方为「同一段分多次请求」设计，保持整段语气连贯。
+      timeout_s: 20
+      speaker_labels:               # 音色显示名（菜单下发；客户端不存 provider/音色文案表）
+        kefu: 客服女声 · 默认
+        vv: VV 女声
+        xiaohe: 小何女声
+        teacher: 英语教学女声
+      speakers:                     # 会话级可选音色（hello.overrides.speaker 选自己这一路）
+                                    # 键 = 客户端下拉值（简短好显示）；值 = seed-tts-2.0 voice_type
+                                    # 不传 / 越界 = 用上面 speaker 那一行的默认音色
+                                    # 菜单只取「现役 provider」的表（已禁用 provider 的表不下发）；
+                                    # edge 自 2026-11-05 起也吃 speaker，但只认自己 speakers: 表 + 默认 voice，
+                                    # 表外值回落默认音色（不抛错）；voice-clone 未声明 SPEAKER，静默忽略
+        kefu: zh_female_kefunvsheng_uranus_bigtts
+        vv: zh_female_vv_uranus_bigtts
+        xiaohe: zh_female_xiaohe_uranus_bigtts
+        teacher: zh_female_yingyujiaoxue_uranus_bigtts
+    fake:
+      type: fake               # e2e 专用
+    openai_speech:             # 协议②：OpenAI /v1/audio/speech（独立协议，非 chat 兼容壳）
+      enabled: false           # 本轮只落地实现、不入兜底链；验证用单测桩调（真调需 OPENAI_API_KEY）
+      type: openai_speech
+      base_url: https://api.openai.com/v1   # API 根；provider 自己补 /audio/speech
+      api_key: ${OPENAI_API_KEY:-}          # 缺失/未解析 → create() fail-closed（不发空鉴权请求）
+      model: gpt-4o-mini-tts
+      default_speaker: alloy                # speaker=None 时的默认音色（协议原生 voice 字段）
+      response_format: mp3                  # mp3/wav/pcm/opus/aac/flac；MIME 按它如实映射；
+                                            # pcm 协议固定 24kHz/16bit/单声道，MIME 显式写
+                                            # `audio/pcm;rate=24000;bits=16;ch=1`；未知取值装配期 fail-closed
+      timeout_s: 20
+    mimo_tts:                  # 协议③：小米 MiMo（OpenAI 兼容 chat，响应里 base64 返回音频）
+      label: 小米 MiMo
+      desc: 不推荐，首音慢，偶尔无声。
+      enabled: true            # 2026-11-07 现役 provider（主人拍板：用内置音色，不用克隆）
+      type: mimo_tts
+      base_url: https://api.xiaomimimo.com/v1
+      api_key: ${MIMO_API_KEY:-}
+      model: mimo-v2.5-tts
+      default_speaker: 冰糖                # 中文音色；内置音色全量清单见下方 speakers
+      style: 自然、亲切、像朋友聊天          # 协议里 user 消息的静态风格指令（未声明 EMOTION）
+      format: mp3                           # mp3/wav/ogg/aac/opus；MIME 按它如实映射；未知取值装配期 fail-closed
+      speakers:                             # 2026-11-07 全量真调：9 个内置音色均 HTTP 200 出音
+        mimo_default: mimo_default          # 上游默认音色
+        冰糖: 冰糖                           # 中文系
+        茉莉: 茉莉                           # 中文系
+        苏打: 苏打                           # 中文系
+        白桦: 白桦                           # 中文系
+        Mia: Mia                            # 英文系
+        Chloe: Chloe                        # 英文系（旧默认）
+        Milo: Milo                          # 英文系
+        Dean: Dean                          # 英文系
+      timeout_s: 100                        # 2026-11-07 主人拍板：MiMo 单句给 100s（高峰实测 91s），
+                                            # 慢就等别丢句；只改 MiMo，其余环不动
+
+session:
+  idle_close_minutes: 30       # 静默挂断：麦开着（有上行帧）但连续这么久无任何对话 → 发 fatal
+                               # idle_timeout 并结束通话；0=不自动断。麦关着不计时
+                               # （切后台只让麦是合法态，见 docs/2026-11-02-挂断与暂停-通话语义.md）
+  idle_remind_minutes_before: [5, 2, 1]   # 到点前这几分钟让知秋说一句提醒（脚本台词，不刷新计时）；
+                                          # 30 分钟档 → 第 25/28/29 分钟各提醒一次；[]=不提醒
+  append_partial_on_interrupt: false   # 一期跟 demo 一致：被打断的半截回复不入历史
+  playback_cap_s: 3            # 出声期等客户端 playback_done 的上限（超时强制回落；只作兜底）
+
+barge:                         # 打断策略（2026-10-31 拍板：咳嗽不该打断；2026-11-08 改组合闸）
+  mode: auto                   # auto=关键词 或（持续人声≥min_voice_ms 且 实义字≥min_text_chars）
+                               # keyword=只认关键词；off=只留手动打断
+                               # energy（任何持续人声即停）已废止：物理量分不清咳嗽/回声/真接话
+  keywords: [打断, 停下, 停一下, 别说了, 闭嘴, 暂停, stop, cancel]  # 只认「开头」命中（2026-11-14）
+  min_audio_s: 0.3             # 候选句太短（咳嗽/响动）直接忽略，不送 ASR
+  min_voice_ms: 500            # 自动档第一道闸：连续有声多久才算「你在说话」（业界默认 500）
+  min_text_chars: 2            # 自动档第二道闸：partial 至少几个实义字（「嗯/对」这类附和不算）
+  false_interruption_ms: 1500  # 误判窗口（I4）：起音后这么久仍无实义转写 → 判假打断、从断点续播
+  resume_after_cut_ms: 2000    # 误打断续播：按声音判定并切成 CUT 后，这么久仍无新语音、
+                               # 且新轮尚未下发任何助手音频 → 取消该轮、从断点续播。0 = 关闭
+  resume_retain_ms: 8000       # 写进 interrupt.retain_ms：客户端保留未播音频的上限（毫秒）
+                               # 到期未续播就丢弃保留队列；新世代音频到达也会提前丢弃
+
+# ---------------------------------------------------------------- 档位覆盖（profiles）
+# 只写「与上面默认值不同」的部分，启动期深合并到顶层；合并后本节点被摘除，
+# 下游永远看不到 `profiles`。选择方式（优先级从高到低）：
+#   gateway.bff serve --profile a      >  环境变量 DOUBAO_PROFILE=a  >  不选（用上面的默认值）
+#
+# 为什么是覆盖而不是另写一份全文：三份全量配置已经漂移过（gateway 的 api 类型在旧档里
+# 还是 openai_chat_sse、fake 档缺 sensevoice），改一处要同步三份。覆盖写法只有差异项，
+# provider 表永远共用同一份，不会再有"某档悄悄落后"。
+#
+# 端口约定：默认 8320（B 档）；a / fake 均为 8321 —— 两者互斥，不要同时起。
+profiles:
+
+  # A 档（免费自建）：本地 ASR + 火山 ark + edge 免费 TTS。B 档后端失效时的回退档。
+  a:
+    service: {port: 8321, home: ~/.doubao/voice-a}
+    asr: {provider: sensevoice}
+    llm:
+      provider: ark
+      providers:
+        # 回退档不暴露 gateway（首字 20–30s，回退场景没有意义）；保住旧档的可用性口径，
+        # 否则「大脑」下拉会从只有 ark 变成 ark+gateway。
+        gateway: {enabled: false}
+    audio:
+      out:
+        # A 档整句路径，下行统一转 PCM 给老播放链路（代码默认即 true，这里显式写清意图）
+        transcode_mp3_to_pcm: true
+
+  # fake 档（三个 provider 全 mock）：离线调试 / 演示 / 前端联调，不联网不烧钱。
+  fake:
+    service: {port: 8321, home: ~/.doubao/voice-a}
+    asr:
+      provider: fake
+      providers:
+        # 调试档只留免费/mock 项，付费档不暴露（误选即烧钱）
+        volc-plan-asr: {enabled: false}
+    llm:
+      provider: fake
+      providers:
+        gateway: {enabled: false}
+    tts:
+      provider: fake
+      providers:
+        volc-plan-tts: {enabled: false}

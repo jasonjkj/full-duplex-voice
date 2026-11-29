@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底部导航图标/文字状态色。
+     库自带的选择器（m3_navigation_bar_item_with_indicator_icon_tint）选中色是
+     colorOnSecondaryContainer（浅色 #1D192B），跟正文近黑，选中项看不出来；
+     这里换成品牌紫 / 未选中灰。状态位沿用库的 state_checked（NavigationBarItemView
+     在 onCreateDrawableState 里合并 CHECKED_STATE_SET）。2026-11-08 起生效。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/nav_item_selected" android:state_checked="true" />
+    <item android:color="?attr/colorOnSurfaceVariant" />
+</selector>

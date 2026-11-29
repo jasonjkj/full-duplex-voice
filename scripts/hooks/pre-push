@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# 推送留痕 + 门禁凭证核对（pre-push）：每次 push 前追加一行到 .git/push-audit.log，
+# 并逐个核对「本次推送范围」的每个提交是否有 pre-commit 写下的 tree 凭证。**只记录、不阻断**。
+#
+# 为什么需要：2026-11-04 出现过一次无人承认的推送（远端 main 在 17:33:10 被 update by push，
+# 推了 cc012a7..25eb365 共 15 笔），事后只能靠 reflog 猜。留痕后可直接回答「谁在何时推了什么」。
+#
+# 日志位置：.git/push-audit.log（在 .git/ 内，天然不入库、不污染工作树）
+# 日志格式：时间 | 本地提交短hash | 远端 | 远端ref | 推送范围(remote_sha..local_sha) | 分支 | scope=<凭证 scope> | result=<状态>
+#   - **result 是必读字段**（2026-11-06 修 C2）：pre-push 在传输**之前**触发，此刻能证明的只有「发起过一次推送」，
+#     证明不了「推成功了」。旧实现直接写 scope=xxx 的成功形态行，推送失败（远端 pre-receive 拒收 / 网络断）
+#     不回滚 → 日志有假阳性。现在一律记 `result=pending`；
+#     下次 pre-push 启动时用 remote-tracking ref 核对上一次 pending：落地 → 追加 `result=confirmed`，
+#     超时仍未落地 → 追加 `result=unconfirmed`，显式 URL 推送（无 remote-tracking）→ `result=unverifiable`。
+#   - scope 取自本次推送范围内的门禁凭证（去重、`;` 连接）；无凭证写 `none`。
+#     M5（2026-11-05）：凭证文件推完即弃，ack/检查结论只有写进这行才留得下来。
+#   - 本地提交短hash **取 stdin 的 local_sha**，不用当前 HEAD：推 refs/heads/other 时 HEAD 不是被推对象，
+#     用 HEAD 会记错提交（2026-11-05 实测踩到）。
+#   - 远端：显式 URL 推送时 $1 本身就是 URL，只记一份；用远端名推送时记 "名字 URL"。
+#   - 分支：local_ref 是 HEAD 或非 refs/heads 时，按 remote_ref 反推；反推不出来保底记 local_ref。
+#   - 字段缺失（手工调用等异常输入）填 `?`，保证可辨认且不串行。
+# 额外规则：
+#   1) 若本次 main 的 remote_sha 与本地 origin/main 不一致（说明别人先推过），再追加一行 WARN 并打到 stderr
+#      ——只提醒，不改变推送结果。
+#   2) 若上次推送之后有 `SKIP_HOOK=1` 跳过 pre-commit 的记录（.git/skip-hook.log），追加一行 skip-hook 留痕
+#      ——跳过门禁也要可追溯（P2）。
+#
+# 安装：bash scripts/install-hooks.sh    卸载：rm .git/hooks/pre-push
+# 说明文档：docs/pre-commit.md
+set -u
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$ROOT" || exit 0
+
+# 公共目录：日志/凭证都放 common dir，linked worktree 与主工作区共用同一份留痕。
+GIT_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)"
+case "$GIT_COMMON" in /*) ;; *) GIT_COMMON="$ROOT/$GIT_COMMON" ;; esac
+LOG="$GIT_COMMON/push-audit.log"
+SKIP_LOG="$GIT_COMMON/skip-hook.log"
+LAST_PUSH="$GIT_COMMON/push-audit.last"
+PENDING="$GIT_COMMON/push-pending.log"
+
+# 「未留痕推送」探测（与 pre-commit 共用同一实现，避免两套判定漂移）
+if [ -f "$ROOT/scripts/hooks/gate-audit-lib.sh" ]; then
+  # shellcheck source=scripts/hooks/gate-audit-lib.sh
+  . "$ROOT/scripts/hooks/gate-audit-lib.sh"
+  detect_unlogged_pushes
+else
+  # C1：pre-push 只记录不阻断，所以这里只 warn；但绝不能静默少一项探测。
+  printf '⚠ 缺少 scripts/hooks/gate-audit-lib.sh：跳过「未留痕推送」探测（从 main 同步该文件）\n' >&2
+fi
+
+remote_name="${1:-?}"
+remote_url="${2:-?}"
+case "$remote_name" in
+  *://*) remote_label="$remote_name" ;;          # 显式 URL 推送：只记一份
+  *) remote_label="$remote_name $remote_url" ;;  # 远端名推送：记 "origin <url>"
+esac
+ts="$(date '+%Y-%m-%d %H:%M:%S')"
+ts_epoch="$(date +%s)"
+ZERO="0000000000000000000000000000000000000000"
+
+# 上次推送的时刻（epoch）；缺失/异常时按 0（= 把全部历史跳过记录都算进来，宁可多记不漏记）
+prev_epoch="$(sed -n '1p' "${LAST_PUSH:-/dev/null}" 2>/dev/null || true)"
+case "$prev_epoch" in ''|*[!0-9]*) prev_epoch=0 ;; esac
+
+# ---------------------------------------------------------------- 上次推送的落地确认（C2）
+# pre-push 在传输前触发，拿不到「推成功没有」。所以本次只记 `result=pending`，
+# 由**下一次** pre-push 启动时核对 remote-tracking ref：落地 → confirmed；超时未落地 → unconfirmed。
+# 这样失败推送永远不会留下成功形态的行（旧实现的核心缺陷），成功推送也有可核对的确认行。
+PUSH_CONFIRM_GRACE="${PUSH_CONFIRM_GRACE:-300}"
+reconcile_pending_pushes() {
+  [ -f "$PENDING" ] || return 0
+  local now epoch name ref sha before branch tracked keep=""
+  now="$(date +%s)"
+  while IFS='|' read -r epoch name ref sha before; do
+    [ -z "${epoch:-}" ] && continue
+    case "$epoch" in *[!0-9]*) continue ;; esac
+    case "$name" in
+      '') continue ;;
+      *://*)   # 显式 URL 推送不更新 remote-tracking，本地无法确认
+        printf '%s | %s | push-confirm | %s %s | result=unverifiable\n' \
+          "$ts" "${sha:0:7}" "$ref" "$sha" >>"$LOG" 2>/dev/null || true
+        continue ;;
+    esac
+    case "$ref" in
+      refs/heads/*) branch="${ref#refs/heads/}" ;;
+      *)  # 非分支（标签等）没有同名 remote-tracking ref
+        printf '%s | %s | push-confirm | %s %s | result=unverifiable\n' \
+          "$ts" "${sha:0:7}" "$ref" "$sha" >>"$LOG" 2>/dev/null || true
+        continue ;;
+    esac
+    tracked="$(git rev-parse --verify "refs/remotes/$name/$branch" 2>/dev/null || true)"
+    if [ -n "$tracked" ] && [ "$tracked" = "$sha" ]; then
+      printf '%s | %s | push-confirm | %s %s | result=confirmed\n' \
+        "$ts" "${sha:0:7}" "$ref" "$sha" >>"$LOG" 2>/dev/null || true
+    elif [ $((now - epoch)) -ge "$PUSH_CONFIRM_GRACE" ]; then
+      printf '%s | %s | push-confirm | %s %s | result=unconfirmed\n' \
+        "$ts" "${sha:0:7}" "$ref" "$sha" >>"$LOG" 2>/dev/null || true
+    else
+      keep="${keep}${epoch}|${name}|${ref}|${sha}|${before}
+"
+    fi
+  done <"$PENDING"
+  printf '%s' "$keep" >"$PENDING" 2>/dev/null || true
+}
+reconcile_pending_pushes
+
+# ---------------------------------------------------------------- 门禁凭证核对（tree-sha）
+# 留痕只能「记录发生了什么」，凭证才能回答「这笔提交的 tree 到底被门禁检查过没有」。
+# 凭证由 pre-commit 通过后写在 <common-git-dir>/gate-pass/<tree-sha>（见 pre-commit 末尾）。
+# 这里逐个核对**本次推送范围内的每个提交**：tree 没有凭证就打印 WARN 并记 push-audit.log。
+# 为什么只 WARN 不阻断：rebase / cherry-pick / 历史提交 / 换机器都可能天然没有凭证，
+# 硬拦会把正常推送锁死，而 push 是「远端已核对哈希」的最后一道，把人卡在这里收益不抵风险。
+# 缺口如实记在 docs/pre-commit.md「仍然挡不住的情况」。
+GATE_DIR="$GIT_COMMON/gate-pass"
+GATE_UNCHECKED=0
+# 本次推送范围内各提交凭证的 scope（去重后写进审计行；凭证文件会随推送被清理/覆盖，日志才是长期留痕）
+GATE_SCOPES=""
+# B5：凭证不能只看「文件在不在」。旧凭证（无 hook_version / 无 scope）可能是旧规则写的，
+# 甚至可能被人重放到一棵没被检查过的树上，必须校验版本与 scope 才认。
+HOOK_VERSION="$(git hash-object "$ROOT/scripts/hooks/pre-commit" 2>/dev/null || true)"
+
+gate_check_range() {  # $1=local_sha $2=remote_sha；输出缺凭证/凭证不可信的提交（最多打印 10 行）
+  local sha="$1" remote="$2" commits c tree n=0 shown=0 cred scope ver bad
+  if [ "$remote" = "$ZERO" ] || [ -z "$remote" ]; then
+    # 新分支/新 ref：远端没有基线，只核对最近 100 笔（避免把整个历史刷一遍）
+    commits="$(git rev-list --max-count=100 "$sha" 2>/dev/null || true)"
+  else
+    commits="$(git rev-list "$remote..$sha" 2>/dev/null || true)"
+  fi
+  for c in $commits; do
+    tree="$(git rev-parse "$c^{tree}" 2>/dev/null || true)"
+    [ -z "$tree" ] && continue
+    bad=""
+    cred="$GATE_DIR/$tree"
+    if [ -f "$cred" ]; then
+      scope="$(sed -n 's/^scope=//p' "$cred" 2>/dev/null | head -n 1)"
+      ver="$(sed -n 's/^hook_version=//p' "$cred" 2>/dev/null | head -n 1)"
+      if [ -n "$scope" ]; then
+        case ";$GATE_SCOPES;" in
+          *";$scope;"*) ;;
+          *) GATE_SCOPES="${GATE_SCOPES:+$GATE_SCOPES;}$scope" ;;
+        esac
+      fi
+      case "$scope" in
+        '') bad="凭证缺 scope（无法证明各检查真跑过）" ;;
+        *blocked*) bad="凭证含 blocked 检查项（该 tree 实际未通过）" ;;
+      esac
+      if [ -z "$bad" ]; then
+        if [ -z "$HOOK_VERSION" ] || [ "$ver" != "$HOOK_VERSION" ]; then
+          bad="凭证 hook_version=${ver:-缺失} 与当前门禁（${HOOK_VERSION:0:12}）不一致（规则已变，需重跑）"
+        fi
+      fi
+      if [ -z "$bad" ]; then continue; fi
+      n=$((n + 1))
+      if [ "$shown" -lt 10 ]; then
+        printf '⚠ 提交 %s (tree %s) 的凭证不可信：%s\n' "${c:0:7}" "$tree" "$bad" >&2
+        shown=$((shown + 1))
+      fi
+      continue
+    fi
+    n=$((n + 1))
+    if [ "$shown" -lt 10 ]; then
+      printf '⚠ 提交 %s (tree %s) 未经 pre-commit 门禁检查（%s 下无凭证）\n' \
+        "${c:0:7}" "$tree" "$GATE_DIR" >&2
+      shown=$((shown + 1))
+    fi
+  done
+  GATE_UNCHECKED=$((GATE_UNCHECKED + n))
+}
+
+# stdin 每行：<local_ref> <local_sha> <remote_ref> <remote_sha>（由 git 提供，不自己猜）
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_ref:-}" ] && continue
+  # 异常输入（字段不足）：填 ? 让日志能看出异常，又不破坏行结构
+  [ -z "${local_sha:-}" ] && local_sha="?"
+  [ -z "${remote_ref:-}" ] && remote_ref="?"
+  [ -z "${remote_sha:-}" ] && remote_sha="?"
+  local_short="${local_sha:0:7}"
+  # 分支：HEAD / 非 refs/heads 的 local_ref 用 remote_ref 反推，反推不出来保底记 local_ref
+  case "$local_ref" in
+    refs/heads/*) branch="${local_ref#refs/heads/}" ;;
+    *)
+      case "$remote_ref" in
+        refs/heads/*) branch="${remote_ref#refs/heads/}" ;;
+        *) branch="$local_ref" ;;
+      esac ;;
+  esac
+  # 门禁凭证：本次推送的每个提交，tree 必须有 pre-commit 写下的凭证（顺带收集凭证 scope）
+  # 审计行放在核对之后，才能把 scope 一并写进 .git/push-audit.log（凭证文件本身推完即弃）。
+  GATE_SCOPES=""
+  case "$local_sha" in
+    '?'|'') ;;
+    *) gate_check_range "$local_sha" "$remote_sha" ;;
+  esac
+  # C2：这一行只证明「发起过推送」，不证明「推成功」——result=pending 是必读字段。
+  # 落地确认由下一次 pre-push 的 reconcile_pending_pushes 追加 confirmed/unconfirmed。
+  printf '%s | %s | %s | %s | %s..%s | %s | scope=%s | result=pending\n' \
+    "$ts" "$local_short" "$remote_label" "$remote_ref" \
+    "$remote_sha" "$local_sha" "$branch" "${GATE_SCOPES:-none}" >>"$LOG" 2>/dev/null || exit 0
+  # 记下待确认项（只有 40 位 sha 才记；异常输入 `?` 不记，避免核对时误判）
+  case "$local_sha" in
+    '?'|'') ;;
+    *)
+      if [ "${#local_sha}" -eq 40 ]; then
+        tracked_before=""
+        case "$remote_name" in
+          *://*) ;;
+          *) case "$remote_ref" in
+               refs/heads/*) tracked_before="$(git rev-parse --verify \
+                 "refs/remotes/$remote_name/${remote_ref#refs/heads/}" 2>/dev/null || true)" ;;
+             esac ;;
+        esac
+        printf '%s|%s|%s|%s|%s\n' "$ts_epoch" "$remote_name" "$remote_ref" "$local_sha" \
+          "${tracked_before:-}" >>"$PENDING" 2>/dev/null || true
+      fi ;;
+  esac
+  if [ "${GATE_UNCHECKED:-0}" -gt 0 ]; then
+    printf '%s | %s | gate-pass | 本次推送有 %s 笔提交的 tree 无门禁凭证（未经 pre-commit 检查）\n' \
+      "$ts" "$local_short" "$GATE_UNCHECKED" >>"$LOG" 2>/dev/null || exit 0
+    GATE_UNCHECKED=0
+  fi
+
+  # 远端 main 已被别人更新 → 提醒（不影响本次推送）
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "${remote_sha:-$ZERO}" != "$ZERO" ]; then
+    tracked="$(git rev-parse origin/main 2>/dev/null || true)"
+    if [ -n "${tracked:-}" ] && [ "$tracked" != "$remote_sha" ]; then
+      warn_msg="WARN remote main 已被他人更新（remote_sha=${remote_sha}，本地 origin/main=${tracked}）→ 先 pull（禁 rebase 已 push 历史）再推"
+      printf '%s | %s | %s\n' "$ts" "$local_short" "$warn_msg" >>"$LOG" 2>/dev/null || exit 0
+      printf '⚠ %s\n' "$warn_msg" >&2
+    fi
+  fi
+done
+
+# skip-hook 留痕：统计「上次推送之后」的跳过记录，追加一行摘要并打印提示
+if [ -n "${SKIP_LOG:-}" ] && [ -f "$SKIP_LOG" ]; then
+  skip_n="$(awk -F'|' -v p="$prev_epoch" '$1+0 > p {n++} END {print n+0}' "$SKIP_LOG" 2>/dev/null || echo 0)"
+  if [ "${skip_n:-0}" -gt 0 ]; then
+    skip_last="$(awk -F'|' -v p="$prev_epoch" '$1+0 > p {l=$0} END {print l}' "$SKIP_LOG" 2>/dev/null || true)"
+    printf '%s | skip-hook | 本次推送前 pre-commit 被跳过 %s 次（最近：%s）\n' \
+      "$ts" "$skip_n" "${skip_last:-?}" >>"$LOG" 2>/dev/null || exit 0
+    printf '⚠ pre-commit 被跳过 %s 次（见 .git/skip-hook.log），已在 push-audit.log 留痕\n' "$skip_n" >&2
+  fi
+fi
+printf '%s\n' "$ts_epoch" >"${LAST_PUSH:-/dev/null}" 2>/dev/null || true
+
+exit 0

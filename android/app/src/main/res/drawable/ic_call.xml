@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  未通话时的听筒：Material Icons「call」实心听筒（最通用的「打电话」图标，与系统电话应用一致）。
+  套在 24dp 细描边圆圈（bg_call_outline）里，与右侧「新建对话」⊕ 的线条语言统一：
+  18 单位墨迹 × 4/3 × 0.5 = 12dp，圈内四周各留约 4.5dp padding，不贴边、也不抢眼。
+  绕盒心 (12,12) 缩放，字形自然居中，不需要手调偏移。
+  颜色由 renderCallKey 按状态染（未通话 = colorOnSurfaceVariant 全不透明，与圈线同色）。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:pivotX="12"
+        android:pivotY="12"
+        android:scaleX="0.5"
+        android:scaleY="0.5">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1 -9.39,0 -17,-7.61 -17,-17 0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z" />
+    </group>
+</vector>

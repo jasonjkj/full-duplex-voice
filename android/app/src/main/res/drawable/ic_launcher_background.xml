@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自适应图标「背景层」：品牌紫的斜向渐变。
+
+  尺寸纪律：自适应图标画布 108dp，**安全区只有中间 72dp** —— 四角会被各家的
+  遮罩（圆/方/泪滴）裁掉，所以前景的麦克风画在 26~78dp 之间，不贴边。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:endColor="#4A34B8"
+        android:startColor="#8B6BFF"
+        android:type="linear" />
+</shape>

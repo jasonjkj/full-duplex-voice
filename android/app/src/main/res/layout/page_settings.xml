@@ -1,0 +1,513 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  设置页（2026-11-07 排序定稿）：每块各自一张 MaterialCardView，**没有外层壳**。
+
+  从上到下（顺序即用户心智，别随手调）：
+    ① 版本过旧提示（仅异常）
+    ② 连接（状态灯 + 重连/断开 + 自动连服务）
+    ③ 麦克风（占用状态 + 麦克风开关 + 自动连麦 + 后台继续通话）
+    ④ 大脑 / ⑤ 听 / ⑥ 读（读卡内附低延迟播放）
+    ⑦ 高级设置（一行开关，展开后：称呼 / 服务地址 / Token / 等待提示音）
+    ⑧ 配置信息（当前版本 + 检查更新 + 复制配置）
+    ⑨ 崩溃栈（仅异常）
+
+  字号只有三级（见 docs/plans/2026-11-07-设置页结构清单.md「字号层级」）：
+  卡片标题 20sp · 卡内正文/输入框/开关 16sp · 辅助文字（灰色 desc、hint、浮标）12sp。
+  间距只用 4 的倍数：卡片之间 12dp、卡内 padding 16dp、组内元素 8dp、标签与控件 4dp。
+-->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="32dp">
+
+        <!-- ① 服务端缺 asr/tts 槽 = 版本不匹配：只提示，不降级、不置灰兜底 -->
+        <TextView
+            android:id="@+id/tvServerOutdated"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/set_server_outdated"
+            android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
+            android:textColor="?attr/colorError"
+            android:visibility="gone" />
+
+        <!-- ② 连接：地址/token 全部内置，明面只有状态灯 + 重连/断开 -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvConnect"
+            style="@style/ZhiqiuCard"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/ZhiqiuCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/set_section_connect" />
+
+                <!-- 连通状态：灯 + 文字，原地反馈，不许靠跳页暗示 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/vConnDot"
+                        android:layout_width="10dp"
+                        android:layout_height="10dp"
+                        android:background="@drawable/bg_conn_dot" />
+
+                    <TextView
+                        android:id="@+id/tvConnState"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/set_conn_off"
+                        android:textAppearance="@style/TextAppearance.Material3.BodyLarge"
+                        android:textColor="?attr/colorOnSurface" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnReconnect"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/btn_reconnect" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDisconnect"
+                        style="@style/ZhiqiuButton.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:enabled="false"
+                        android:text="@string/btn_disconnect" />
+                </LinearLayout>
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swAutoConnect"
+                    style="@style/ZhiqiuSwitchRow"
+                    android:text="@string/set_auto_connect" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- ③ 麦克风：占用状态 + 开关 + 自动连麦 + 后台继续通话。
+             **不跟连接卡混在一起** —— 连服务器 ≠ 开麦，两件事各自一块。 -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvMic"
+            style="@style/ZhiqiuCard"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/ZhiqiuCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/set_section_mic" />
+
+                <!-- 占用状态：绿=本 App 在用；红=被其它 App 占用（已闭麦让路）；灰=关着 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/vMicDot"
+                        android:layout_width="10dp"
+                        android:layout_height="10dp"
+                        android:background="@drawable/bg_conn_dot" />
+
+                    <TextView
+                        android:id="@+id/tvMicState"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="@string/set_busy_none"
+                        android:textAppearance="@style/TextAppearance.Material3.BodyLarge"
+                        android:textColor="?attr/colorOnSurface" />
+                </LinearLayout>
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swMic"
+                    style="@style/ZhiqiuSwitchRow"
+                    android:text="@string/set_mic_switch" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swAutoMic"
+                    style="@style/ZhiqiuSwitchRow"
+                    android:text="@string/set_auto_mic" />
+
+                <TextView
+                    style="@style/ZhiqiuSwitchHelper"
+                    android:text="@string/set_auto_mic_helper" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swBackgroundCall"
+                    style="@style/ZhiqiuSwitchRow"
+                    android:text="@string/set_background_call" />
+
+                <TextView
+                    style="@style/ZhiqiuSwitchHelper"
+                    android:text="@string/set_background_call_helper" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swKeepScreen"
+                    style="@style/ZhiqiuSwitchRow"
+                    android:text="@string/set_keep_screen" />
+
+                <TextView
+                    style="@style/ZhiqiuSwitchHelper"
+                    android:text="@string/set_keep_screen_helper" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swScreenOffCall"
+                    style="@style/ZhiqiuSwitchRow"
+                    android:text="@string/set_screen_off_call" />
+
+                <TextView
+                    style="@style/ZhiqiuSwitchHelper"
+                    android:text="@string/set_screen_off_call_helper" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- ④ 大脑：独立一张卡，卡标题就是槽名（不再有槽内标题行） -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvSlotLlm"
+            style="@style/ZhiqiuCard"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/ZhiqiuCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/set_slot_brain" />
+
+                <LinearLayout
+                    android:id="@+id/llSlotLlm"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- ⑤ 听：独立一张卡（打断方式属于这里） -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvSlotAsr"
+            style="@style/ZhiqiuCard"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/ZhiqiuCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/set_slot_listen" />
+
+                <LinearLayout
+                    android:id="@+id/llSlotAsr"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- ⑥ 读：独立一张卡（音色属于这里；低延迟播放也归「读」的播出端） -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvSlotTts"
+            style="@style/ZhiqiuCard"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/ZhiqiuCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/set_slot_read" />
+
+                <LinearLayout
+                    android:id="@+id/llSlotTts"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="12dp"
+                    android:background="?attr/colorOutlineVariant" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/swLowLatency"
+                    style="@style/ZhiqiuSwitchRow"
+                    android:text="@string/set_low_latency" />
+
+                <TextView
+                    style="@style/ZhiqiuSwitchHelper"
+                    android:text="@string/set_low_latency_helper" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- ⑦ 高级：一个开关一开一关，展开状态落盘（2026-11-07 主人拍板：不要折叠标题行）。
+             内容只留连接覆盖（称呼 / 地址 / Token）与等待提示音。 -->
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/swAdvanced"
+            style="@style/ZhiqiuSwitchRow"
+            android:layout_marginTop="12dp"
+            android:text="@string/set_advanced" />
+
+        <LinearLayout
+            android:id="@+id/llAdvanced"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <!-- hint 只留字段名；解释放 helperText（12sp、可折行，不挤输入行） -->
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ZhiqiuField"
+                android:layout_marginTop="8dp"
+                android:hint="@string/set_nickname_override"
+                app:helperText="@string/set_nickname_helper">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/edtNickname"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:imeOptions="actionDone"
+                    android:minHeight="48dp"
+                    android:inputType="textPersonName"
+                    android:paddingVertical="8dp"
+                    android:singleLine="true"
+                    android:textSize="16sp" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ZhiqiuField"
+                android:layout_marginTop="8dp"
+                android:hint="@string/set_host_override"
+                app:helperText="@string/set_host_helper">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/edtHostOverride"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:imeOptions="actionDone"
+                    android:minHeight="48dp"
+                    android:inputType="textUri"
+                    android:paddingVertical="8dp"
+                    android:singleLine="true"
+                    android:textSize="16sp" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ZhiqiuField"
+                android:layout_marginTop="8dp"
+                android:hint="@string/set_token_override"
+                app:helperText="@string/set_token_helper">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/edtTokenOverride"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:imeOptions="actionDone"
+                    android:minHeight="48dp"
+                    android:inputType="text"
+                    android:paddingVertical="8dp"
+                    android:singleLine="true"
+                    android:textSize="16sp" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/swTone"
+                style="@style/ZhiqiuSwitchRow"
+                android:layout_marginTop="8dp"
+                android:text="@string/set_tone" />
+
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ZhiqiuDropdown"
+                android:layout_marginTop="8dp"
+                android:hint="@string/set_audio_channel">
+
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                    android:id="@+id/ddAudioChannel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="none"
+                    android:maxLines="1"
+                    android:minHeight="48dp"
+                    android:paddingVertical="8dp"
+                    android:textSize="16sp" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <TextView
+                style="@style/ZhiqiuSwitchHelper"
+                android:layout_marginTop="4dp"
+                android:text="@string/set_audio_channel_helper" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/swForceAec"
+                style="@style/ZhiqiuSwitchRow"
+                android:layout_marginTop="8dp"
+                android:text="@string/set_force_aec" />
+
+            <TextView
+                style="@style/ZhiqiuSwitchHelper"
+                android:text="@string/set_force_aec_helper" />
+        </LinearLayout>
+
+        <!-- ⑧ 配置信息：只露当前版本 + 两个动作；地址/会话/引擎不铺在界面上，
+             完整内容由「复制配置」带出去（token 打码）。 -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvConfig"
+            style="@style/ZhiqiuCard"
+            android:layout_marginTop="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/ZhiqiuCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/set_config_info" />
+
+                <TextView
+                    android:id="@+id/tvAppVersion"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCheckUpdate"
+                        style="@style/ZhiqiuButton.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/set_check_update" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCopyConfig"
+                        style="@style/ZhiqiuButton.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="@string/set_copy_config" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- ⑨ 上次崩溃：真机上没有 adb 就拿不到 logcat，只能让 App 自己把栈吐出来 -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cvCrash"
+            style="@style/ZhiqiuCard"
+            android:layout_marginTop="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/ZhiqiuCardTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/crash_title"
+                    android:textColor="?attr/colorError" />
+
+                <TextView
+                    android:id="@+id/tvCrash"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:typeface="monospace" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCopyCrash"
+                        style="@style/ZhiqiuButton.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/crash_copy" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnClearCrash"
+                        style="@style/ZhiqiuButton.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="@string/crash_clear" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

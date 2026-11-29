@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 「思考中」扫光条：绿→紫→蓝的横向渐变，靠代码左右平移形成 loading 效果 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="0"
+        android:endColor="#4A6CF7"
+        android:centerColor="#8B5CF6"
+        android:startColor="#2FA84F"
+        android:type="linear" />
+    <corners android:radius="2dp" />
+</shape>

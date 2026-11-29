@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="inbound" path="inbound-media/" />
+    <!-- 上行发图入口已于 2026-11-07 删除，但老版本留在手机里的图还在这个目录；
+         不登记的话点旧气泡会抛 IllegalArgumentException（FileProvider 找不到 root）。 -->
+    <files-path name="outbound" path="outbound-images/" />
+    <!-- 检查更新下载的 APK 落在 cacheDir/update/，交给系统安装器读取 -->
+    <cache-path name="update" path="update/" />
+</paths>

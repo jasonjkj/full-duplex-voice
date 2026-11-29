@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2020",
+    "module": "ES2020",
+    "lib": ["ES2020", "DOM"],
+    "rootDir": "src",
+    "outDir": ".test-build",
+    "noEmitOnError": true
+  },
+  "include": ["src/protocol.ts", "src/stream.ts", "src/transport.ts", "src/link.ts", "src/subtitle.ts"]
+}

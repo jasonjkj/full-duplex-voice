@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 当前会话条目的描边宽（主色高亮） -->
+    <dimen name="active_stroke">2dp</dimen>
+</resources>

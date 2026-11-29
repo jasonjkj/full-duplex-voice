@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 槽卡内部（三槽共用）：引擎下拉 → 音色（声明才出现）→ 参数（声明才出现）→ 灰色 desc。
+     **没有槽内标题行**：卡标题（20sp）已经承担名字，见 page_settings.xml 的 cvSlotLlm/Asr/Tts。
+     顺序即元素顺序，改动等于改界面结构：测试 SettingsSlotStructureTest 会钉住它。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <!-- 引擎：一个真下拉框，界面上只留当前值这一行 -->
+    <com.google.android.material.textfield.TextInputLayout
+        android:id="@+id/tilProvider"
+        style="@style/ZhiqiuDropdown"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/slot_panel_provider">
+
+        <com.google.android.material.textfield.MaterialAutoCompleteTextView
+            android:id="@+id/ddProvider"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:inputType="none"
+            android:maxLines="1"
+            android:minHeight="48dp"
+            android:paddingVertical="8dp"
+            android:textSize="16sp" />
+    </com.google.android.material.textfield.TextInputLayout>
+
+    <!-- 音色：「读」槽且当前引擎声明了 speaker 才有内容（容器空则高度为 0） -->
+    <LinearLayout
+        android:id="@+id/llVoice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical" />
+
+    <!-- 其余参数：历史条数 / 打断等，按当前 provider 的声明渲染 -->
+    <LinearLayout
+        android:id="@+id/llParams"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical" />
+
+    <!-- 下拉下方那行灰色小字 = desc（2026-11-07 口径：按标点断成短句，一句一行，最多 4 行）；
+         服务端没给 desc 就整行 GONE。12sp / colorOnSurfaceVariant 0.8 透明度 / 允许折行。
+         0.8 透明度是主人要求的「再浅一点」：与卡片底 #ECE6F0 实测 4.63:1，仍过 AA 4.5:1。 -->
+    <TextView
+        android:id="@+id/tvProviderDesc"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:alpha="0.8"
+        android:lineSpacingExtra="2dp"
+        android:textAppearance="@style/TextAppearance.Material3.BodySmall"
+        android:textColor="?attr/colorOnSurfaceVariant" />
+</LinearLayout>

@@ -1,0 +1,59 @@
+# 密钥与运行态（红线：永不入库）
+.local/
+.env
+*.env
+!.env.example
+
+# 本机手动覆盖层：覆盖 config.yaml / profiles，逐机一份、不入库（示例见 config.local.yaml.example）
+/config.local.yaml
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 前端
+web/node_modules
+# app/static 下的 .js/.js.map 全是 tsc 产物，按目录忽略（不再逐个模块点名，
+# 否则新增 web/src/*.ts 时产物会变成「未跟踪文件」把门禁卡死）。
+app/static/*.js
+app/static/*.js.map
+web/.test-build/
+web/.test-build-audio/
+
+# 运行态
+logs/
+cache/
+sessions/
+.screenshots/
+# 上面的 logs/ sessions/ 是运行态目录；Android 代码里同名包路径必须例外
+!android/app/src/**/feature/logs/
+!android/app/src/**/feature/sessions/
+
+# Android
+android/local.properties
+# 客户端内置默认值的本机真值（地址/token/称呼）：骨架 android/config.yaml 入库，
+# 本机覆盖 config.local.yaml 逐机一份、不入库（与服务端 .local/*.env 同一口径）
+android/config.local.yaml
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/.idea/
+android/*.iml
+android/app/release/
+# 交付 APK 不再入库（build.sh 仍覆盖写 android/dist/ 最新一份，只留在本地磁盘）
+# 整个目录都算本地产物：出包后的截图 / 对比图也落在这里，文档按路径引用即可，不入库
+android/dist/
+# release 签名材料（2026-11-27 拍板改口径）：keystore 与口令一律不入库。
+# 本机放 .local/signing/（jks）+ .local/signing.env（口令，已在上面的 .local/ 覆盖），
+# gradle 只从环境变量或 .local/signing.env 读，见 android/BUILD.md §9。
+android/keystore/
+
+# llm-switch 切档备份
+*.yaml.bak
+.DS_Store
+# Paparazzi 截图命名中间产物（正式图在 docs/screenshots/）
+android/app/src/test/snapshots/
+# 对照用的临时预览图（改前/改后对比），正式结论已写进文档与 docs/screenshots/
+docs/preview/

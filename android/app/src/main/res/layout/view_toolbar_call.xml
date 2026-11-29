@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  顶部标题栏的通话入口（放在 ⊕ 左边、与它同一行）：
+  - 外框 48dp = 触控区；圈底 24dp、**两态同径**，只换画法：
+    未通话 = 1.5dp 细描边圆圈（bg_call_outline）+ 12dp 听筒，与右侧「新建」⊕ 的线条语言一致；
+    通话中 = 红实心圆（bg_call_hangup）+ 16dp 白挂断；
+    建链中整颗收起，只留 24dp 进度环；
+  - 两张字形图都是 32dp 盒 + group 等比缩放，墨迹分别是 12dp / 16dp（圈内留 padding），
+    不再一张缩一张不缩（那正是「一会大一会小」的来源）；
+  - 按下反馈 = ?attr/actionBarItemBackground：与右边「新建对话」菜单项**同一份背景 drawable**
+    （AppCompat 的 abc_action_bar_item_background_material），波纹圆径、颜色、有无边框天然一致；
+    不许自绘固定半径的 ripple（40dp 圆比菜单项小一圈，2026-11-07 真机反馈「两个按钮不一样大」）；
+  - 三态由 MainActivity.renderCallKey 按既有 micOn + 连接相位切换，不另存状态；
+  - 没有底色块、没有胶囊、没有浮层：直接摆在工具栏里，不撑高标题区。
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/flCallKey"
+    android:layout_width="48dp"
+    android:layout_height="48dp"
+    android:background="?attr/actionBarItemBackground"
+    android:clickable="true"
+    android:contentDescription="@string/cd_call"
+    android:focusable="true">
+
+    <!-- 圈底：未通话 = 细描边圆圈；通话中 = 红实心圆；建链中收起 -->
+    <View
+        android:id="@+id/vCallCircle"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_call_outline" />
+
+    <!-- 未通话：12dp 听筒（套在描边圆圈里）；通话中：16dp 白色挂断叠在红圈上 -->
+    <ImageView
+        android:id="@+id/icCallGlyph"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_gravity="center"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_call"
+        app:tint="?attr/colorOnSurfaceVariant" />
+
+    <!-- 建链中：进行中指示（不显示圈底与听筒，点了也不会重复建链） -->
+    <ProgressBar
+        android:id="@+id/pbCallConnecting"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_gravity="center"
+        android:indeterminate="true"
+        android:indeterminateTint="?attr/colorOnSurfaceVariant"
+        android:importantForAccessibility="no"
+        android:visibility="gone" />
+
+</FrameLayout>

@@ -1,0 +1,20 @@
+# 豆包全双工语音服务 — 运行依赖（python3.13）
+#
+# 可复现安装：pip install -r requirements.lock（公开依赖已钉版，含跨平台 marker；
+# 本文件是「要什么」，lock 是「装到哪个版本」，升级依赖改这里后按 lock 文件头重新生成）。
+#
+# 可选 extra：sherpa-onnx（A 档现役识别 SenseVoiceSmall int8）。
+#   未安装时**不影响服务启动**：预热失败会打印明确日志并落回下一环（faster-whisper / edge），
+#   行为与「没配 A 档」一致。需要 A 档时单独装：pip install 'sherpa-onnx>=2.0.1'
+aiohttp>=3.12
+numpy
+openai
+edge-tts
+faster-whisper>=1.2.1
+sherpa-onnx>=2.0.1      # 可选 extra：A 档现役识别（SenseVoiceSmall int8，N100 RTF 0.17）
+PyYAML
+
+# 测试依赖（E2E harness / volc-live-probe 直接 import websockets）
+pytest
+pytest-asyncio
+websockets

@@ -1,0 +1,26 @@
+# E2E 场景集中登记（spec §8.3 格式，对齐 gateway-config 既有 schema）
+repos:
+  - id: doubao-voice
+    domain: 全双工语音服务
+    repo_dir: doubao
+    pkg: null                    # 本仓即宿主
+    e2e_files:
+      - scripts/e2e/scenario_boot_health.py
+      - scripts/e2e/scenario_normal_turn.py
+      - scripts/e2e/scenario_barge_in_speaking.py
+      - scripts/e2e/scenario_barge_in_speaking_negative.py
+      - scripts/e2e/scenario_barge_keyword_ignored.py
+      - scripts/e2e/scenario_barge_in_thinking.py
+      - scripts/e2e/scenario_thinking_noise_survives.py
+      - scripts/e2e/scenario_tts_timeout_fallback.py
+      - scripts/e2e/scenario_hallucination.py
+      - scripts/e2e/scenario_tts_fallback.py
+      - scripts/e2e/scenario_auth_fail_closed.py
+      - scripts/e2e/scenario_ark_smoke.py
+      - scripts/e2e/scenario_emotion_passthrough.py
+      - scripts/e2e/scenario_emotion_prompt.py
+    run: "{python} scripts/ops/e2e-run.py --only doubao-voice"
+    expect: "11 passed / 0 failed（offline 部分）"
+    coverage: "启动/正常轮/打断关键词双向（命中打断·咳嗽不打断）/思考期噪声存活/TTS 超时降级/幻觉/兜底/鉴权 fail-closed"
+    offline: true
+    note: "ark-smoke 与 voice-alt-smoke 需真 key，缺 key 自动 skip"

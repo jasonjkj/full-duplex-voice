@@ -1,0 +1,11 @@
+# Android JVM 单测条数下限（门禁读它，见 scripts/ops/android-report-check.py）
+#
+# 只做**下限**，不是等价断言：加测试不必同步这里；删测试必须显式下调并写原因。
+# 作用：`testOptions { unitTests.enabled = false }`、`--exclude-task`、报告被清走等
+# 「gradle 退出码 0 但一条测试没跑」的场景，靠它拦截。
+# 复核命令（以实测为准）：cd android && ./gradlew --offline :app:testDebugUnitTest -q
+#   python3 ../scripts/ops/android-report-check.py unit app/build/test-results/testDebugUnitTest <tests_min>
+# 2026-11-06 三槽菜单收窄（feat/remove-mood-and-follow-default 树实测 325）：
+#   删 shared/status/OverrideLabel.kt 连带其 6 条测试（显示名改由服务端 meta 下发），
+#   新增描述/分组/音色标签/打断 off 用例后净 325。
+tests_min=325

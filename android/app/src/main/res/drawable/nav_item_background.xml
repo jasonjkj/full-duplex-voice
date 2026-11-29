@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底部导航单项背景：选中时在底部画一条 24×3dp 圆角横条，未选中透明。
+     之所以用它而不是 M3 的 active indicator：胶囊压在浅底（#FEF7FF）上对比只有 1.1:1，
+     而 M3 缺省的选中色又与未选中同色系，两者叠在一起等于没有反馈。
+     状态位用 state_checked —— NavigationBarItemView 在 onCreateDrawableState 里合并了 CHECKED_STATE_SET。
+     横条颜色随深浅色走 @color/nav_item_selected。2026-11-08。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true">
+        <layer-list>
+            <item
+                android:width="24dp"
+                android:height="3dp"
+                android:bottom="6dp"
+                android:gravity="bottom|center_horizontal">
+                <shape android:shape="rectangle">
+                    <corners android:radius="2dp" />
+                    <solid android:color="@color/nav_item_selected" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

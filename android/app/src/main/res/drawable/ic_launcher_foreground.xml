@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自适应图标「前景层」：白色麦克风（胶囊 + U 型托架 + 立柱 + 底座）。
+
+  两条纪律：
+  1. **画在 26~78dp 之间**（108dp 画布的安全区是中间 72dp），否则被遮罩裁掉。
+  2. 曲线用二次贝塞尔 `Q` 而不是圆弧 `A` —— `A` 的 sweep-flag 在屏幕坐标（y 向下）
+     里极易搞反，画出来是往上鼓的；`Q` 的控制点位置所见即所得，不会歧义。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 麦克风胶囊（实心） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,26 a8,8 0 0,1 8,8 v14 a8,8 0 0,1 -16,0 V34 a8,8 0 0,1 8,-8 z" />
+
+    <!-- U 型托架 / 立柱 / 底座（描边） -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M42,54 v4 Q54,74 66,58 v-4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,66 v6"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M47,75 h14"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+</vector>

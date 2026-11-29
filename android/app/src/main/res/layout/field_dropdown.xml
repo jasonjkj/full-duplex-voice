@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 参数下拉（音色 / 历史条数 / 打断共用）：TextInputLayout + MaterialAutoCompleteTextView，
+     点开弹选项、选完收起，界面上只留当前值。
+     注意：根节点的 layout_marginTop 不在这里写 —— SlotPanel 用 root==null inflate，
+     XML 上的 layout_* 会被丢弃；间距由 SlotPanel.dropdownField 显式设 LayoutParams。 -->
+<com.google.android.material.textfield.TextInputLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tilField"
+    style="@style/ZhiqiuDropdown"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <com.google.android.material.textfield.MaterialAutoCompleteTextView
+        android:id="@+id/ddField"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:inputType="none"
+        android:maxLines="1"
+        android:minHeight="48dp"
+        android:paddingVertical="8dp"
+        android:textSize="16sp" />
+</com.google.android.material.textfield.TextInputLayout>
