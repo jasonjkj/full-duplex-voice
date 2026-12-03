@@ -774,6 +774,45 @@ async def test_stream_partial_caption_pushed_once():
     assert partials == [{"type": "input.transcript", "text": "你好呀", "final": False}]
 
 
+async def test_open_stream_preroll_feed_failure_aborts_remote_stream():
+    """开流成功后预卷 feed 抛错 → 必须 abort 远端句柄，不能只把 self.stream 置空。
+
+    质量评审 #1：修前 except 只 `self.stream = None`，火山侧 WS 泄漏。
+    """
+    sess = make_session(asr_extra={
+        "providers": {"fake": {"text": "你好", "streaming": True}},
+    })
+    await sess.services.asr.warmup()
+    sess._recent = [b"\x00" * 640]
+
+    eng = sess.asr
+    opened, aborted = [], []
+    orig_open, orig_feed, orig_abort = eng.open_stream, eng.feed_stream, eng.abort_stream
+
+    async def open_stream(**kw):
+        h = await orig_open(**kw)
+        opened.append(h)
+        return h
+
+    async def feed_stream(handle, pcm):
+        raise RuntimeError("preroll boom")
+
+    async def abort_stream(handle):
+        aborted.append(handle)
+        await orig_abort(handle)
+
+    eng.open_stream = open_stream
+    eng.feed_stream = feed_stream
+    eng.abort_stream = abort_stream
+
+    await sess._open_stream()
+
+    assert sess.stream is None
+    assert len(opened) == 1
+    assert aborted == opened
+    assert opened[0].closed is True
+
+
 async def test_stream_partial_ignores_echo():
     """外放回声（partial 是最近一句 AI 文本的子串，且 >=4 字）不下发字幕。"""
     sess = make_session(asr_extra={

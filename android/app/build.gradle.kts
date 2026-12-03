@@ -123,8 +123,8 @@ android {
         applicationId = "com.zhiqiu.voice"
         minSdk = 26
         targetSdk = 34
-        versionCode = 49
-        versionName = "1.4.33"
+        versionCode = 53
+        versionName = "1.4.37"
 
         // 客户端默认值（见文件头 clientDefaults）：只在这里注入，Prefs 里不再有字面量。
         // 正常值写在 android/config.yaml（入库、自解释）；这里的 fallback 只在**键缺失/写错**时生效，

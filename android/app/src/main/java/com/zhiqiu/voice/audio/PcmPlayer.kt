@@ -102,6 +102,41 @@ class PcmPlayer(
     private var oneShot: MediaPlayer? = null
 
     /**
+     * 蓝牙 Hands-Free 双工时切 [AudioAttributes.USAGE_VOICE_COMMUNICATION]，
+     * 否则保持 [AudioAttributes.USAGE_MEDIA]（外放响度 / 媒体音量键）。
+     * 切换后丢弃当前 AudioTrack，下一帧按新 USAGE 重建。
+     */
+    @Volatile
+    private var communicationPlayback = false
+
+    /** 通话路由裁决后调用：true = 通信 USAGE（MCP01 等），false = 媒体 USAGE。 */
+    fun setCommunicationPlayback(on: Boolean) {
+        if (communicationPlayback == on) return
+        communicationPlayback = on
+        synchronized(lock) {
+            try {
+                track?.pause()
+            } catch (_: Exception) {
+            }
+            try {
+                track?.flush()
+            } catch (_: Exception) {
+            }
+            try {
+                track?.release()
+            } catch (_: Exception) {
+            }
+            track = null
+            trackRate = 0
+            trackChannels = 0
+        }
+    }
+
+    private fun playbackUsage(): Int =
+        if (communicationPlayback) AudioAttributes.USAGE_VOICE_COMMUNICATION
+        else AudioAttributes.USAGE_MEDIA
+
+    /**
      * 打断世代：每次 [stopAll] / [release] +1。整句播放开始时记下当时的值，
      * 循环里发现变了就立刻退出 —— 用世代号而不是布尔标记，是因为布尔标记
      * 「清一次就得想清楚谁来复位」，一旦漏复位，打断之后所有整句都会不出声。
@@ -382,10 +417,9 @@ class PcmPlayer(
                 AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            // 用 USAGE_MEDIA（媒体/外放）而不是 USAGE_VOICE_COMMUNICATION：
-                            // 后者走「通话音量」通道，会被路由到听筒，且不受媒体音量键控制，
-                            // 真机上表现为「声音特别低／几乎听不见」（2026-11-01 实测）。
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            // 默认 USAGE_MEDIA（外放响、媒体音量键）；蓝牙 Hands-Free 时
+                            // 改 VOICE_COMMUNICATION，否则停在 A2DP、MCP01 麦选不上。
+                            .setUsage(playbackUsage())
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -457,8 +491,7 @@ class PcmPlayer(
         try {
             p.setAudioAttributes(
                 AudioAttributes.Builder()
-                    // 与 AudioTrack 同口径：媒体通道，别被通话音量/提示音通道压住
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(playbackUsage())
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )

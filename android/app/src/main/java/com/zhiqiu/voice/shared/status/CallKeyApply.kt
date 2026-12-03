@@ -17,22 +17,26 @@ interface CallKeyTarget {
 
     /**
      * 圈底：两态同径 24dp，只换画法 —— 未通话细描边圆圈（线条语言对齐「新建对话」⊕），
-     * 通话中红实心圆；建链中整颗收起。
+     * 通话中/暂停中一律红实心圆（暂停也是一通没挂的电话，必须一眼看出能挂断）；建链中整颗收起。
      */
     fun setCircle(visible: Boolean, active: Boolean)
     fun showProgress(show: Boolean)
     fun showGlyph(show: Boolean)
 }
 
-/** 把三态外观落到控件上：这里少写一行，`CallKeyApplyTest` 就会红。 */
+/** 把四态外观落到控件上：这里少写一行，`CallKeyApplyTest` 就会红。 */
 fun applyCallKey(v: CallKeyVisual, t: CallKeyTarget) {
     t.setEnabled(v.enabled)
     t.setLabel(v.contentDescriptionRes)
+    // 通话中与暂停中都是「挂断」入口（暂停也是一通没挂的电话）：一律红实心。
+    // 暂停若画成描边听筒，切到会话/日志页时会像「未接通」，用户不敢点（2026-12-02 现场反馈）；
+    // 「已让出麦克风」由状态条文案说明，不必靠按钮变灰表达。
+    val hangup = v.state == CallKeyState.IN_CALL || v.state == CallKeyState.SUSPENDED
     t.setGlyph(
-        glyphRes = if (v.state == CallKeyState.IN_CALL) R.drawable.ic_call_hangup_32 else R.drawable.ic_call,
-        tintError = v.state == CallKeyState.IN_CALL,
+        glyphRes = if (hangup) R.drawable.ic_call_hangup_32 else R.drawable.ic_call,
+        tintError = hangup,
     )
-    t.setCircle(visible = v.state != CallKeyState.CONNECTING, active = v.state == CallKeyState.IN_CALL)
+    t.setCircle(visible = v.state != CallKeyState.CONNECTING, active = hangup)
     t.showProgress(v.state == CallKeyState.CONNECTING)
     t.showGlyph(v.state != CallKeyState.CONNECTING)
 }

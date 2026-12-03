@@ -596,9 +596,10 @@ class Session(OutboundMixin, PlaybackMixin, IdleMixin):
             for f in self._recent:  # 补推开流前的预卷帧，保住句首
                 await self.asr.feed_stream(self.stream, f)
         except Exception as e:
+            # 开流已成功、预卷 feed 再抛 → 必须 abort 远端句柄，不能只置空
+            # （质量评审 #1：修前泄漏火山 WS）。open 本身失败时 stream 仍是 None，abort 无操作。
             _log(f"[session] asr 流式打开失败，回落整句: {type(e).__name__}: {e}")
-            self.stream = None
-            self._drop_endpoint_judge()
+            await self._abort_stream()
 
     async def _feed_stream(self, frame: bytes):
         try:

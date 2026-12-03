@@ -201,7 +201,8 @@ class VoiceService : Service() {
             pausedByFocus = false
             cancelFocusRetry()
             engine.setMic(false)
-            maybeAbandonFocus()
+            // 通话还在（切页只是让出麦克风）：焦点留给播放，放掉会让声音变小/中断。
+            if (!engine.isCallActive()) maybeAbandonFocus()
             audioRes("none", R.string.busy_none)
         }
         updateNotification()
@@ -231,10 +232,10 @@ class VoiceService : Service() {
             // 焦点没拿到就不响、也**不记「已接通」**：否则用户听不到接通音，挂断时却响一声。
             if (focusOk && callCues.onMicStart()) tone.playCue(TonePlayer.Cue.CONNECT)
         } else {
-            // 只是这次不收音（切页/切后台），**不等于挂断**：播放继续
+            // 只是这次不收音（切页/切后台），**不等于挂断**：播放继续，焦点也必须留着
             cancelFocusRetry()
             engine.setMic(false)
-            maybeAbandonFocus()
+            if (!engine.isCallActive()) maybeAbandonFocus()
             audioRes("none", R.string.busy_none)
         }
     }

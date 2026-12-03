@@ -54,6 +54,21 @@ class CallKeyVisualTest {
     }
 
     @Test
+    fun `通话中让出麦克风：报暂停而不是通话中`() {
+        val v = callKeyVisual(micOn = true, connected = true, connecting = false, micAllowed = false)
+        assertEquals(CallKeyState.SUSPENDED, v.state)
+        assertEquals(R.string.cd_call_suspended, v.contentDescriptionRes)
+        assertTrue(v.enabled)
+    }
+
+    @Test
+    fun `暂停优先于建链中：重连期间也要能挂断`() {
+        val v = callKeyVisual(micOn = true, connected = false, connecting = true, micAllowed = false)
+        assertEquals(CallKeyState.SUSPENDED, v.state)
+        assertEquals(R.string.cd_call_suspended, v.contentDescriptionRes)
+    }
+
+    @Test
     fun `任何状态都不禁用，保持可点给反馈`() {
         for (micOn in listOf(false, true)) {
             for (connected in listOf(false, true)) {

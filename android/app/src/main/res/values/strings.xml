@@ -118,7 +118,7 @@
     <string name="set_screen_off_call_helper">按电源键熄屏后仍能说话，不必点亮屏幕</string>
     <string name="set_audio_channel">音频通道</string>
     <!-- 三档只改「系统音频模式 + 免提」，播放始终走媒体音量通道 -->
-    <string name="set_audio_channel_helper">只改系统音频模式和免提，播放仍走媒体通道。\n媒体：最响，但外放时没有回声消除，容易自己插话\n通话 + 免提：外放 + 系统回声消除，比媒体档略小声（默认）\n通话：部分机型走听筒，声音可能极小；音量键调的是通话音量\n通话中切换立即生效，不用重开对话</string>
+    <string name="set_audio_channel_helper">无蓝牙时：只改系统音频模式和免提；播放默认媒体通道。\n媒体：最响，外放无回声消除，容易自打断\n通话 + 免提：外放 + 系统回声消除（默认）\n通话：部分机型走听筒，可能极小声\n连上蓝牙会议音箱/耳机（如 MCP01）时：自动升 Hands-Free 双工（通话音质），媒体档也会升——否则只有喇叭没有麦。音量键可能切到通话音量。\n通话中切换立即生效</string>
     <string name="audio_channel_media">媒体（最响，无回声消除）</string>
     <string name="audio_channel_comm">通话（可能走听筒）</string>
     <string name="audio_channel_comm_speaker">通话 + 免提（默认）</string>
@@ -163,6 +163,7 @@
     <string name="cd_call_off">未通话，点击接通</string>
     <string name="cd_call_offline">未连接服务，先到设置页点重连</string>
     <string name="cd_call_connecting">正在连接服务</string>
+    <string name="cd_call_suspended">通话已暂停（已让出麦克风），点击挂断</string>
     <string name="cd_pick_image">发送图片</string>
     <string name="cd_pick_audio">发送音频文件</string>
     <string name="cd_mic">收音开关</string>

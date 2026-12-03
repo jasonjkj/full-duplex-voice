@@ -428,6 +428,9 @@ class MainActivity : AppCompatActivity() {
             if (micGate("回到前台", canMic = true).on) service?.setMic(true)   // 恢复用户原本要的通话状态
             syncRipple()   // 后台保留麦期间可能一直在说话，回来要把涟漪接上
         }
+        // 回前台重算「暂停/通话」外观：焦点或页面切换可能已让麦克风让出
+        syncMicIcon()
+        syncStatusStrip()
         syncKeepScreenOn()
     }
 
@@ -480,12 +483,18 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) need.add(Manifest.permission.POST_NOTIFICATIONS)
+        // API 31+：没有它 setCommunicationDevice / 枚举 BT 通信设备会 SecurityException
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) need.add(Manifest.permission.BLUETOOTH_CONNECT)
 
         if (need.isEmpty()) {
             startAndBind()
         } else {
             registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
                 // 录音被拒也起服务：文字/图片路径不依赖麦克风，语音键单独引导授权
+                // 蓝牙被拒不阻断：回落手机麦/喇叭，[通道] 日志会记
                 startAndBind()
             }.launch(need.toTypedArray())
         }
@@ -568,6 +577,14 @@ class MainActivity : AppCompatActivity() {
     /** 哪些页允许占话筒：对话页（正常通话）+ 设置页（麦克风面板里手动开麦）。 */
     private fun pageAllowsMic(p: Int) = pagePlan(p).allowsMic
 
+    /**
+     * 界面此刻是否允许真占话筒（页面 + 前台）：给状态归约与通话键外观用，
+     * 与开麦判定 [shouldMicOn] 的 `uiAllows` 同一口径，避免两处各写一套。
+     */
+    private fun micAllowedNow(): Boolean =
+        pageAllowsMic(curPage) &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+
     private fun showPage(p: Int) {
         curPage = p
         val plan = pagePlan(p)
@@ -586,13 +603,13 @@ class MainActivity : AppCompatActivity() {
         syncKeepScreenOn()
         // 外壳状态条只留给对话页。设置页自有「服务器/麦克风」面板；
         // 会话页、日志页不通话，这一行是多余的（2026-11-02）。
-        // 对话页内还叠一层：待机（无异常）时整条收起，把高度还给聊天流（2026-11-08）。
+        // 例外：通话暂停（让出麦克风）时，任何页都保留这一行说明「为什么没在收音」，
+        // 否则用户只看到通话键还在，以为状态坏了（2026-11-30 方案 A）。
         stripAllowed = plan.statusStripVisible
-        applyStripVisibility()
+        syncStatusStrip()
         // 工具栏右上角「新建对话」：只在对话页显示（会话页已有文字按钮，别重复）
         binding.toolbar.menu.findItem(R.id.action_new_chat)?.isVisible = plan.newChatVisible
-        // 通话键同属对话页工具栏动作：会话/日志/设置页收起，避免在别的页误挂断
-        binding.toolbar.menu.findItem(R.id.action_call)?.isVisible = plan.newChatVisible
+        // 通话键的显隐与外观统一由 renderCallKey 决定（暂停时在非对话页也要常驻可挂断）
         renderCallKey()
         if (plan.titleRes != 0) binding.toolbar.title = getString(plan.titleRes) else syncChatTitle()
         if (plan.refreshSessions) refreshSessionList()
@@ -864,7 +881,8 @@ class MainActivity : AppCompatActivity() {
      * 连接状态归约：快照 → 指令。各个 sync 方法只 apply 自己那条，
      * 判断本身在 [reduceConn]（纯函数，可 JVM 测）。
      */
-    private fun connCmds(): List<UiCommand> = reduceConn(connState, micOn, busyOwner, lastState)
+    private fun connCmds(): List<UiCommand> =
+        reduceConn(connState, micOn, busyOwner, lastState, micAllowed = micAllowedNow())
 
     /**
      * 对话页标题：**连接状态只在小点上表达**（绿=在线 / 红=离线），文字只说通话模式。
@@ -1179,11 +1197,14 @@ class MainActivity : AppCompatActivity() {
         applyStatus(connCmds())
     }
 
-    /** 状态条最终可见性 = 在对话页（[stripAllowed]）且不是「待机」空闲态。 */
-    private fun applyStripVisibility(idle: Boolean = stripIdle) {
+    /**
+     * 状态条最终可见性 = （在对话页 [stripAllowed] 或 [force]）且不是「待机」空闲态。
+     * [force] 只给「通话已暂停」用：非对话页也要说明麦克风为什么没在收音。
+     */
+    private fun applyStripVisibility(idle: Boolean = stripIdle, force: Boolean = false) {
         stripIdle = idle
         binding.llStatusStrip.visibility =
-            if (stripAllowed && !idle) View.VISIBLE else View.GONE
+            if ((stripAllowed || force) && !idle) View.VISIBLE else View.GONE
     }
 
     /** 只在对话页允许显示状态条；由导航计划给出。 */
@@ -1201,8 +1222,11 @@ class MainActivity : AppCompatActivity() {
             StatusLine.Turn -> chatTurnLabel(lastState)
             StatusLine.None -> return
         }
-        // 待机只是「在线且空闲」，不需要用户做任何事：整条收起，别白占一行
-        applyStripVisibility(idle = line is StatusLine.Text && line.textRes == R.string.state_idle)
+        // 待机只是「在线且空闲」，不需要用户做任何事：整条收起，别白占一行。
+        // 「已暂停 · 已让出麦克风」例外：非对话页也要留着，否则看起来像状态丢了。
+        val idle = line is StatusLine.Text && line.textRes == R.string.state_idle
+        val suspended = line is StatusLine.Text && line.textRes == R.string.state_suspended
+        applyStripVisibility(idle = idle, force = suspended)
         renderStages(line == StatusLine.Turn)
         cmds.cmd<UiCommand.StatusReason>()?.let {
             binding.tvStatusState.text = getString(it.textRes) + " · " + binding.tvStatusState.text
@@ -1597,12 +1621,20 @@ class MainActivity : AppCompatActivity() {
      * 通话中优先于建链中 —— 重连期间也必须能挂断（挂断键常驻，随时可点）。
      */
     private fun renderCallKey() {
+        // 先定显隐再取 actionView：菜单项被收起时 actionView 可能还没挂上。
+        // 对话页常驻；会话/日志页只在「通话暂停（让出了麦克风）」时保留，用来挂断与解释状态；
+        // 设置页仍按原口径收起（它自带麦克风面板）。
+        val callKeyVisible = curPage == PAGE_CHAT || (micOn && !pageAllowsMic(curPage))
+        binding.toolbar.menu.findItem(R.id.action_call)?.isVisible = callKeyVisible
         val action = callActionView() ?: return
         val glyph = action.findViewById<ImageView>(R.id.icCallGlyph)
         val circle = action.findViewById<View>(R.id.vCallCircle)
         val progress = action.findViewById<View>(R.id.pbCallConnecting)
+        // 通话键外观用「真的在收音吗」：页面/前台允许，且没被别的 App 占着（焦点丢失）。
+        // 状态条仍用 micAllowedNow()，让「被占用」显示 PAUSED 而不是 SUSPENDED。
+        val micAllowed = micAllowedNow() && busyOwner != "other"
         applyCallKey(
-            callKeyVisual(micOn, connected, connState.phase == ConnPhase.CONNECTING),
+            callKeyVisual(micOn, connected, connState.phase == ConnPhase.CONNECTING, micAllowed),
             object : CallKeyTarget {
                 override fun setEnabled(enabled: Boolean) {
                     action.isEnabled = enabled

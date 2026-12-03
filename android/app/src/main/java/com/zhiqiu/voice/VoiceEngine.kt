@@ -5,6 +5,7 @@ import android.os.Looper
 import com.zhiqiu.voice.audio.AudioRouteController
 import com.zhiqiu.voice.audio.MicCapture
 import com.zhiqiu.voice.audio.PcmPlayer
+import com.zhiqiu.voice.audio.PlaybackUsage
 import com.zhiqiu.voice.shared.diagnostics.VoiceLog
 import com.zhiqiu.voice.common.backoff.ReconnectPolicy
 import com.zhiqiu.voice.domain.call.PlaybackHold
@@ -46,6 +47,13 @@ class VoiceEngine(
     private val onUi: (Ui) -> Unit,
     private val route: AudioRouteController,
 ) {
+    init {
+        route.onResolved = { intent ->
+            player?.setCommunicationPlayback(
+                intent.playbackUsage == PlaybackUsage.VOICE_COMMUNICATION
+            )
+        }
+    }
 
     sealed class Ui {
         data class State(val v: String) : Ui()
@@ -233,6 +241,12 @@ class VoiceEngine(
             onSentenceStart = { i -> ui(Ui.SentenceSpeaking(i)) },
             onPlayLevel = { rms -> ui(Ui.PlayLevel(rms)) }
         )
+        // 重连新建播放器时带上当前路由（通话中插拔蓝牙可能已裁决过）。
+        route.currentIntent()?.let { intent ->
+            player?.setCommunicationPlayback(
+                intent.playbackUsage == PlaybackUsage.VOICE_COMMUNICATION
+            )
+        }
         var sockRef: VoiceSocket? = null
         val sock = VoiceSocket(object : VoiceSocket.Listener {
             override fun onOpen() {
@@ -398,8 +412,13 @@ class VoiceEngine(
             callRuntimeStopped = false   // 新一轮通话：收尾清单重新算「没跑过」
         }
         micWanted = on
-        if (on) startMic() else stopMic()
+        // 临时让出麦克风（切页/切后台/手动关麦）时通话仍算进行中：保留通话通道与焦点，
+        // 只停采集，否则播放路由被拆回听筒，声音会变小甚至断一下。
+        if (on) startMic() else stopMic(keepCallRoute = callActive)
     }
+
+    /** 通话是否仍在进行（只有挂断才置 false；切页让出麦克风不算）。 */
+    fun isCallActive(): Boolean = callActive
 
     /** 系统 duck（导航/通知压音量）：只降播放音量，不停麦、不暂停（D11）。 */
     fun setDuck(on: Boolean) = player?.setDuck(on)
@@ -463,7 +482,8 @@ class VoiceEngine(
     private fun startMic() {
         if (mic?.isRunning == true) return
         // 开麦前先按档位切通道：AudioRecord 建好后再切，AEC 拿不到参考信号。
-        route.enterCall()
+        // 临时让出麦克风后通道还在，不必重复 enterCall（重复调用会被忽略并记一条误报错误）。
+        if (!route.isInCall()) route.enterCall()
         mic = MicCapture(
             onFrame = { bytes, rms -> onMicFrame(bytes, rms) },
             onError = { msg -> log("采集：$msg", true) }
@@ -480,10 +500,15 @@ class VoiceEngine(
         }
     }
 
-    /** 停麦的唯一出口：先退出音频通道（释放 AEC / 复位 mode），再释放采集。 */
-    private fun stopMic() {
+    /**
+     * 停麦的唯一出口：先处置音频通道（释放 AEC / 必要时复位 mode），再释放采集。
+     *
+     * @param keepCallRoute true = 通话仍在，只是这次不收音：只 detach AEC，保留 mode/免提/通信设备，
+     *   避免切页时播放路由被拆回听筒导致声音变小；挂断 / 暂停 / 断开才整条退出。
+     */
+    private fun stopMic(keepCallRoute: Boolean = false) {
         // 顺序：效果器要作用在仍存活的 session 上，先退通道再停 AudioRecord，避免对已释放 session 操作。
-        route.exitCall()
+        if (keepCallRoute) route.detachAec() else route.exitCall()
         mic?.stop()
         mic = null
     }

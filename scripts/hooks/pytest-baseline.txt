@@ -50,7 +50,11 @@
 #   tts/tests/test_tts.py +2（备用环缺密钥跳过不拖死整机 / 现役环仍 fail-closed）。
 # 2026-11-27 夜 兜底环计费提示（+2，全量实测 788 passed）：
 #   tts/tests/test_tts.py +2（落兜底环留一行日志 / 现役环成功不刷）。
-passed_min=788
+# 2026-12-02 合并 origin/main（SenseVoice DLL 预载 + 通话暂停等）：远端 +1 条 DLL 报错用例；
+#   原 Windows-only skipif 改为全平台契约断言（本仓 skipped_max=0），全量实测 790 passed。
+# 2026-12-02 预卷 feed 失败 abort 远端 ASR 流：session/tests +1 条，全量实测 791 passed。
+# 2026-12-03 公开导出（代码-only，摘私有 provider 用例后）全量实测 779 passed，基线按公开版实测。
+passed_min=779
 
 skipped_max=0
 xfailed_max=0

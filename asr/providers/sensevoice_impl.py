@@ -9,6 +9,10 @@ SenseVoiceSmall（int8 ONNX，非自回归）同一句 0.70s（RTF 0.17），自
 """
 from __future__ import annotations
 
+import ctypes
+import importlib.util
+import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,6 +28,75 @@ REQUIRES = ("sherpa_onnx",)
 
 
 from common.runlog import log as _log  # 统一落点：控制台 + .local/logs/voice.log
+
+
+def _sherpa_lib_dir() -> Path | None:
+    """不 import 就定位 sherpa_onnx 的 `lib/`（find_spec 只读元数据，不会拉起原生库）。"""
+    try:
+        spec = importlib.util.find_spec("sherpa_onnx")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.origin:
+        return None
+    lib = Path(spec.origin).parent / "lib"
+    return lib if lib.is_dir() else None
+
+
+def _loaded_onnxruntime_path() -> str | None:
+    """取**当前进程里已加载**的 `onnxruntime.dll` 实际路径（只查句柄，不新增加载）。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+        k32.GetModuleHandleW.restype = ctypes.c_void_p
+        k32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint]
+        k32.GetModuleFileNameW.restype = ctypes.c_uint
+        handle = k32.GetModuleHandleW("onnxruntime.dll")
+        if not handle:
+            return None
+        buf = ctypes.create_unicode_buffer(32768)
+        n = k32.GetModuleFileNameW(handle, buf, len(buf))
+        return buf.value if n else None
+    except (OSError, AttributeError):
+        return None
+
+
+def preload_native() -> str | None:
+    """Windows：按绝对路径先把 sherpa 自带的 `onnxruntime.dll` 锁进进程。
+
+    2026-11-30 定位的事故形态：`C:\\Windows\\System32\\onnxruntime.dll`（系统自带的
+    Windows ML 旧版 ORT 1.0，仅 2.8KB）一旦先在进程里被加载，`_sherpa_onnx.pyd` 会按
+    模块名绑到它上面，报 `DLL load failed ... %1 不是有效的 Win32 应用程序`。
+    Windows 加载器按模块名复用已加载的 DLL，所以这里**先**用绝对路径加载正确的那份，
+    后到者（不论谁按名字 `LoadLibrary("onnxruntime.dll")`）都会复用它。
+
+    返回实际加载路径（用于日志与排错）；非 Windows / 未安装 sherpa 返回 None。
+    """
+    if sys.platform != "win32":
+        return None
+    lib = _sherpa_lib_dir()
+    if lib is None:
+        return None
+    try:
+        os.add_dll_directory(str(lib))
+    except OSError:
+        pass  # 已被移除/权限不足：不影响后续按绝对路径加载
+    dll = lib / "onnxruntime.dll"
+    if dll.is_file():
+        try:
+            ctypes.WinDLL(str(dll))
+        except OSError as e:  # 预载失败不抛：让 _load 走正常的报错路径
+            _log(f"[asr] sherpa 自带 onnxruntime.dll 预载失败: {e}")
+            return None
+    return _loaded_onnxruntime_path()
+
+
+#: 模块导入即预载（provider 模块总在 `import sherpa_onnx` 之前被导入：
+#: `asr.core.engine.import_requirements` 先 import provider 再 import REQUIRES）。
+_NATIVE_DLL = preload_native()
+if _NATIVE_DLL:
+    _log(f"[asr] 已锁定 onnxruntime.dll = {_NATIVE_DLL}")
 
 
 def _path(p: str) -> str:
@@ -64,6 +137,18 @@ def _read_result(result) -> tuple[str, dict]:
         return "", {"emotion": None, "event": None}
 
 
+def _dll_failure_message(err: BaseException) -> str:
+    """「装了但加载不了」的报错：带出真错误 + 进程里实际绑定的 DLL 路径 + 该怎么办。"""
+    actual = _loaded_onnxruntime_path()
+    if actual and "sherpa_onnx" not in actual.lower():
+        return (f"sherpa-onnx 已安装但原生库加载失败：{err}；"
+                f"当前进程绑定的是 {actual}（不是 sherpa 自带的）——"
+                "同名 DLL 顶替，重启服务后重试；本次预热失败，该档落回兜底链")
+    return (f"sherpa-onnx 已安装但原生库加载失败：{err}；"
+            f"当前 onnxruntime.dll = {actual or '（未能确定）'}；"
+            "本次预热失败，该档落回兜底链")
+
+
 class SenseVoiceProvider:
     name = "sensevoice"
 
@@ -85,16 +170,25 @@ class SenseVoiceProvider:
         return self._state
 
     def _load(self):
-        try:
-            import sherpa_onnx
-        except ImportError as e:
-            # 可选依赖缺失不许静默：把「缺什么、怎么装、会怎样」一次说清，
-            # 上层 gateway 会把这条 RuntimeError 原样打出来（用户看得见，不是悄悄降级）。
-            raise RuntimeError(
-                "未安装 sherpa-onnx（可选依赖，A 档 SenseVoice 识别需要）："
-                "pip install 'sherpa-onnx>=2.0.1'；"
-                "本次预热失败，该档落回兜底链（见 requirements.txt 可选 extra 说明）"
-            ) from e
+        for attempt in (1, 2):
+            try:
+                import sherpa_onnx
+                break
+            except ModuleNotFoundError as e:
+                # 可选依赖缺失不许静默：把「缺什么、怎么装、会怎样」一次说清，
+                # 上层 gateway 会把这条 RuntimeError 原样打出来（用户看得见，不是悄悄降级）。
+                raise RuntimeError(
+                    "未安装 sherpa-onnx（可选依赖，A 档 SenseVoice 识别需要）："
+                    "pip install 'sherpa-onnx>=2.0.1'；"
+                    "本次预热失败，该档落回兜底链（见 requirements.txt 可选 extra 说明）"
+                ) from e
+            except ImportError as e:
+                # 包在、但原生库加载不了（2026-11-30：常被 System32 同名 onnxruntime.dll 顶掉）。
+                # 间歇失败先重试一次（进程内已被顶替时重试无效，但无害）。
+                if attempt == 1:
+                    time.sleep(0.3)
+                    continue
+                raise RuntimeError(_dll_failure_message(e)) from e
         t = time.time()
         self._rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=_path(self.cfg["model"]),

@@ -93,6 +93,22 @@ class CallKeyApplyTest {
     }
 
     @Test
+    fun `暂停中：与通话中一样红实心挂断，避免被误看成未接通`() {
+        val fake = Fake()
+        applyCallKey(
+            callKeyVisual(micOn = true, connected = true, connecting = false, micAllowed = false),
+            fake,
+        )
+        assertEquals(R.drawable.ic_call_hangup_32, fake.glyphRes)
+        assertEquals(true, fake.tintError)
+        assertEquals(true, fake.circleVisible)
+        assertEquals(true, fake.circleActive)
+        assertEquals(true, fake.glyphShown)
+        assertEquals(false, fake.progress)
+        assertEquals(R.string.cd_call_suspended, fake.label)
+    }
+
+    @Test
     fun `模型里每个字段都被真正读取（八个组合逐个核对）`() {
         for (micOn in listOf(false, true)) {
             for (connected in listOf(false, true)) {
@@ -103,7 +119,8 @@ class CallKeyApplyTest {
                     val tag = "micOn=$micOn connected=$connected connecting=$connecting"
                     assertEquals(tag, v.enabled, fake.enabled)
                     assertEquals(tag, v.contentDescriptionRes, fake.label)
-                    assertEquals(tag, v.state == CallKeyState.IN_CALL, fake.circleActive)
+                    val hangup = v.state == CallKeyState.IN_CALL || v.state == CallKeyState.SUSPENDED
+                    assertEquals(tag, hangup, fake.circleActive)
                     assertEquals(tag, v.state != CallKeyState.CONNECTING, fake.circleVisible)
                 }
             }

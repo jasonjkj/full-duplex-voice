@@ -1,6 +1,7 @@
 """asr 域单测（spec §8.1：短音频/去重/state 迁移/fake 契约/未知 provider fail-closed）。
 不加载 whisper。"""
 import re
+import sys
 
 import pytest
 
@@ -287,16 +288,26 @@ def test_volc_plan_asr_provider_is_ready_without_model():
 
 
 # ---------------------------------------------------------------- A 档：可选依赖缺失要可见
-async def test_sensevoice_missing_dependency_has_actionable_message(monkeypatch):
-    """sherpa-onnx 未安装时不许静默：必须报出「缺什么 + 怎么装 + 会怎样」。
+def _block_import(monkeypatch, exc: BaseException):
+    """让 `import sherpa_onnx` 抛指定异常，其它 import 原样放行。"""
+    import builtins
 
-    用 sys.modules[...] = None 模拟「装了也能稳定复现」的缺依赖场景（import 时抛 ImportError）。
-    """
-    import sys
+    real_import = builtins.__import__
 
+    def fake(name, *a, **kw):
+        if name == "sherpa_onnx":
+            raise exc
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", fake)
+
+
+def test_sensevoice_missing_dependency_has_actionable_message(monkeypatch):
+    """sherpa-onnx 未安装时不许静默：必须报出「缺什么 + 怎么装 + 会怎样」。"""
     from asr.providers.sensevoice_impl import create as create_sensevoice
 
-    monkeypatch.setitem(sys.modules, "sherpa_onnx", None)
+    _block_import(monkeypatch, ModuleNotFoundError("No module named 'sherpa_onnx'",
+                                                  name="sherpa_onnx"))
     prov = create_sensevoice({"model": "m.onnx", "tokens": "tokens.txt"})
     with pytest.raises(RuntimeError) as ei:
         prov._load()
@@ -305,6 +316,48 @@ async def test_sensevoice_missing_dependency_has_actionable_message(monkeypatch)
     assert "pip install" in msg            # 给出可执行动作，不是只说「失败」
     assert "兜底" in msg                    # 说清后果：落回兜底链，不会静默降级
     assert prov.state() != "ready"
+
+
+def test_sensevoice_dll_load_failure_reports_real_cause(monkeypatch):
+    """包在、但原生 DLL 加载不了：不许误报「未安装」，要带出真错误与绑定的 DLL 路径。
+
+    2026-11-30：`C:\\Windows\\System32\\onnxruntime.dll`（系统自带旧版 ORT）被先加载时，
+    `_sherpa_onnx.pyd` 绑到它上面，报 `%1 不是有效的 Win32 应用程序`。
+    """
+    from asr.providers.sensevoice_impl import create as create_sensevoice
+
+    _block_import(monkeypatch, ImportError(
+        "DLL load failed while importing _sherpa_onnx: %1 不是有效的 Win32 应用程序"))
+    prov = create_sensevoice({"model": "m.onnx", "tokens": "tokens.txt"})
+    with pytest.raises(RuntimeError) as ei:
+        prov._load()
+    msg = str(ei.value)
+    assert "已安装但原生库加载失败" in msg
+    assert "DLL load failed" in msg
+    assert "未安装 sherpa-onnx" not in msg  # 不能把加载失败说成没装
+    assert "兜底" in msg
+
+
+def test_sensevoice_preload_native_contract():
+    """preload_native 契约两端都要跑（本仓 skipped_max=0，不许平台 skip）。
+
+    非 Windows：必须 no-op 返回 None。
+    Windows：装了 sherpa 就锁自带 onnxruntime.dll；没装则静默 None。
+    """
+    import importlib.util as u
+
+    from asr.providers import sensevoice_impl as impl
+
+    path = impl.preload_native()
+    if sys.platform != "win32":
+        assert path is None
+        return
+    if u.find_spec("sherpa_onnx") is None:
+        assert path is None
+        return
+    assert path and path.lower().endswith("onnxruntime.dll")
+    assert "sherpa_onnx" in path.lower()
+
 
 
 # ---------------------------------------------------------------- 情绪/音频事件旁路（只透传，不判定）
